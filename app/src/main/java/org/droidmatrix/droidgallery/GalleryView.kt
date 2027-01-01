@@ -57,6 +57,17 @@ class GalleryView(context: Context, private val onOpen: (Uri, Boolean) -> Unit) 
         addView(grid, LayoutParams(-1, -1))
         addView(empty, LayoutParams(-1, -1))
     }
+    fun adjacentPhoto(uri: Uri, direction: Int): Uri? {
+        val index = media.indexOfFirst { it.uri == uri }
+        if (index < 0) return null
+        var next = index + direction
+        while (next in media.indices) {
+            if (!media[next].video) return media[next].uri
+            next += direction
+        }
+        if (direction > 0 && hasMore) loadNext()
+        return null
+    }
     fun reload() {
         generation++; media.clear(); adapter.notifyDataSetChanged(); offset = 0; hasMore = true; loading = false
         empty.text = "Loading photos…"; empty.visibility = View.VISIBLE

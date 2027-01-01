@@ -1,12 +1,17 @@
 package org.droidmatrix.droidgallery
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -15,72 +20,87 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.abs
 
-class PhotoViewer(context: Context, private val uri: Uri, load: () -> Bitmap?, private val close: () -> Unit) : FrameLayout(context) {
+class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> Bitmap?, private val neighbor: (Uri, Int) -> Uri?, private val close: () -> Unit) : FrameLayout(context) {
+    private var uri = initialUri
     private val backdrop = ColorDrawable(Color.BLACK)
     private val photo = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Photo" }
-    private val controls = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0x99000000.toInt()) }
+    private val top = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0x66000000) }
+    private val bottom = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, dp(6), 0); background = GradientDrawable().apply { setColor(0xee18181a.toInt()); cornerRadius = dp(32).toFloat() } }
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
-    private var dragging = false
+    private var gesture = 0 // 1 vertical, 2 horizontal
     private var controlsVisible = true
     private var active = true
+    private var loadId = 0
+    private var animation: ValueAnimator? = null
     init {
-        background = backdrop
-        isClickable = true
+        background = backdrop; isClickable = true
         addView(photo, LayoutParams(-1, -1))
         val back = TextView(context).apply { text = "‹"; textSize = 32f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; contentDescription = "Back"; setOnClickListener { close() } }
-        val spacer = View(context)
-        val share = TextView(context).apply { text = "Share"; textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setOnClickListener {
+        top.addView(back, LinearLayout.LayoutParams(dp(56), dp(56)))
+        addView(top, LayoutParams(-1, dp(56), Gravity.TOP))
+        fun action(label: String, symbol: String, enabled: Boolean = true, block: () -> Unit) {
+            val item = TextView(context).apply { text = "$symbol\n$label"; textSize = 12f; setTextColor(if (enabled) Color.WHITE else 0xff9b9b9b.toInt()); gravity = Gravity.CENTER; contentDescription = if (enabled) label else "$label, coming soon"; setOnClickListener { block() } }
+            bottom.addView(item, LinearLayout.LayoutParams(0, dp(62), 1f))
+        }
+        action("Share", "↗") {
             val send = Intent(Intent.ACTION_SEND).setType(context.contentResolver.getType(uri) ?: "image/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             context.startActivity(Intent.createChooser(send, "Share photo"))
-        } }
-        controls.addView(back, LinearLayout.LayoutParams(dp(56), dp(56)))
-        controls.addView(spacer, LinearLayout.LayoutParams(0, dp(56), 1f))
-        controls.addView(share, LinearLayout.LayoutParams(dp(80), dp(56)))
-        addView(controls, LayoutParams(-1, dp(56), Gravity.TOP))
+        }
+        action("Board", "▣", false) { Toast.makeText(context, "Boards are coming soon", Toast.LENGTH_SHORT).show() }
+        action("Details", "ⓘ") { showDetails() }
+        action("Delete", "×", false) { Toast.makeText(context, "Delete is coming soon", Toast.LENGTH_SHORT).show() }
+        addView(bottom, LayoutParams(-1, dp(68), Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(12)) })
         photo.setOnTouchListener { _, event -> handleTouch(event) }
-        Thread { val bitmap = try { load() } catch (_: Exception) { null }; photo.post { if (active) { if (bitmap != null) photo.setImageBitmap(bitmap) else android.widget.Toast.makeText(context, "Could not open photo", android.widget.Toast.LENGTH_SHORT).show() } } }.start()
+        loadPhoto(uri)
     }
     private fun dp(n: Int) = (n * resources.displayMetrics.density + 0.5f).toInt()
+    private fun loadPhoto(target: Uri) {
+        uri = target; photo.setImageDrawable(null); val request = ++loadId
+        Thread { val bitmap = try { load(target) } catch (_: Exception) { null }; photo.post { if (active && request == loadId) { if (bitmap != null) photo.setImageBitmap(bitmap) else Toast.makeText(context, "Could not open photo", Toast.LENGTH_SHORT).show() } } }.start()
+    }
+    private fun showDetails() {
+        var name = "Unknown"; var size = "Unknown"
+        try { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) { name = it.getString(0) ?: "Unknown"; if (!it.isNull(1)) size = android.text.format.Formatter.formatFileSize(context, it.getLong(1)) } } } catch (_: Exception) { }
+        AlertDialog.Builder(context).setTitle("Photo details").setMessage("Name: $name\nSize: $size").setPositiveButton("Close", null).show()
+    }
     private fun handleTouch(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { downX = event.rawX; downY = event.rawY; dragging = false; photo.animate().cancel(); return true }
+            MotionEvent.ACTION_DOWN -> { animation?.cancel(); photo.animate().cancel(); downX = event.rawX; downY = event.rawY; gesture = 0; return true }
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.rawX - downX; val dy = event.rawY - downY
-                if (!dragging && dy > slop && dy > abs(dx)) dragging = true
-                if (dragging) applyDrag(dy.coerceAtLeast(0f))
+                if (gesture == 0 && maxOf(abs(dx), abs(dy)) > slop) gesture = if (abs(dx) > abs(dy)) 2 else if (dy > 0) 1 else 0
+                if (gesture == 1) applyDrag(dy.coerceAtLeast(0f)) else if (gesture == 2) photo.translationX = dx
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (dragging) {
-                    if (event.actionMasked == MotionEvent.ACTION_UP && photo.translationY > height * 0.22f) animateTo(height.toFloat(), true)
-                    else animateTo(0f, false)
-                } else if (event.actionMasked == MotionEvent.ACTION_UP) {
-                    controlsVisible = !controlsVisible; controls.visibility = if (controlsVisible) View.VISIBLE else View.GONE
-                }
-                dragging = false; return true
+                if (gesture == 1) animateVertical(if (event.actionMasked == MotionEvent.ACTION_UP && photo.translationY > height * 0.22f) height.toFloat() else 0f)
+                else if (gesture == 2) {
+                    val direction = if (photo.translationX < 0) 1 else -1
+                    val target = if (event.actionMasked == MotionEvent.ACTION_UP && abs(photo.translationX) > width * 0.2f) neighbor(uri, direction) else null
+                    if (target != null) { photo.translationX = 0f; loadPhoto(target) }
+                    else { if (event.actionMasked == MotionEvent.ACTION_UP && abs(photo.translationX) > width * 0.2f) Toast.makeText(context, "No more loaded photos in this direction", Toast.LENGTH_SHORT).show(); photo.animate().translationX(0f).setDuration(180).start() }
+                } else if (event.actionMasked == MotionEvent.ACTION_UP) { controlsVisible = !controlsVisible; top.visibility = if (controlsVisible) View.VISIBLE else View.GONE; bottom.visibility = if (controlsVisible) View.VISIBLE else View.GONE }
+                gesture = 0; return true
             }
         }
         return true
     }
     private fun applyDrag(distance: Float) {
         val fraction = (distance / height.coerceAtLeast(1)).coerceIn(0f, 1f)
-        photo.translationY = distance
-        val scale = 1f - 0.12f * fraction
-        photo.scaleX = scale; photo.scaleY = scale
-        backdrop.alpha = (255 * (1f - fraction)).toInt()
-        controls.alpha = 1f - fraction
+        photo.translationY = distance; val scale = 1f - 0.12f * fraction; photo.scaleX = scale; photo.scaleY = scale
+        backdrop.alpha = (255 * (1f - fraction)).toInt(); top.alpha = 1f - fraction; bottom.alpha = 1f - fraction
     }
-    private fun animateTo(target: Float, dismiss: Boolean) {
-        ValueAnimator.ofFloat(photo.translationY, target).apply {
-            duration = 220
-            addUpdateListener { applyDrag(it.animatedValue as Float) }
-            addListener(object : android.animation.AnimatorListenerAdapter() { override fun onAnimationEnd(animation: android.animation.Animator) { if (dismiss && active) close() } })
-            start()
+    private fun animateVertical(target: Float) {
+        var cancelled = false
+        animation = ValueAnimator.ofFloat(photo.translationY, target).apply {
+            duration = 220; addUpdateListener { applyDrag(it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() { override fun onAnimationCancel(animation: Animator) { cancelled = true }; override fun onAnimationEnd(animation: Animator) { if (!cancelled && target > 0 && active) close() } }); start()
         }
     }
-    override fun onDetachedFromWindow() { active = false; super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { active = false; loadId++; animation?.cancel(); super.onDetachedFromWindow() }
 }

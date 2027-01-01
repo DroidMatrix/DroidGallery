@@ -43,7 +43,7 @@ class MainActivity : Activity() {
                 try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                 catch (_: android.content.ActivityNotFoundException) { android.widget.Toast.makeText(this, "No video player available", android.widget.Toast.LENGTH_SHORT).show() }
             } else {
-                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(uri) }) { viewer?.let { root.removeView(it) }; viewer = null }
+                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(it) }, { current, direction -> gallery.adjacentPhoto(current, direction) }) { viewer?.let { root.removeView(it) }; viewer = null }
                 viewer = photoViewer
                 root.addView(photoViewer, FrameLayout.LayoutParams(-1, -1))
             }
@@ -91,7 +91,7 @@ class MainActivity : Activity() {
         super.onResume()
         if (::gallery.isInitialized) {
             updateHomeVisibility()
-            if (hasMediaAccess()) gallery.reload()
+            if (hasMediaAccess()) { if (viewer == null) gallery.reload() }
             else if (!requestedMedia) { requestedMedia = true; requestMediaAccess() }
         }
         if (awaitingPermission) {
