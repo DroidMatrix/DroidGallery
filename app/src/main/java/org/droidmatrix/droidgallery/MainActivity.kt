@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
@@ -29,19 +30,32 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(32, 32, 32, 32) }
+        fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+        val root = FrameLayout(this)
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(16), dp(16), dp(16), dp(88)) }
+        val greeting = TextView(this).apply { text = "Hello World"; textSize = 28f; gravity = Gravity.CENTER }
         status = TextView(this).apply { text = "Alpha • ${BuildConfig.VERSION_NAME}"; gravity = Gravity.CENTER }
         button = Button(this).apply { text = "Check for updates"; isAllCaps = false }
-        layout.addView(TextView(this).apply { text = "Hello World"; textSize = 28f; gravity = Gravity.CENTER })
+        layout.addView(greeting)
         layout.addView(status)
         layout.addView(button)
-        setContentView(layout)
-        ViewCompat.setOnApplyWindowInsetsListener(layout) { view, insets ->
+        root.addView(layout, FrameLayout.LayoutParams(-1, -1))
+        val bar = BottomBar(this) { index ->
+            greeting.visibility = if (index == 3) View.GONE else View.VISIBLE
+            greeting.text = when (index) { 0 -> "Hello World"; 1 -> "Boards coming soon"; else -> "Search coming soon" }
+            status.visibility = if (index == 3) View.VISIBLE else View.GONE
+            button.visibility = if (index == 3) View.VISIBLE else View.GONE
+        }
+        root.addView(bar, FrameLayout.LayoutParams(-1, dp(60), Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(12)) })
+        status.visibility = View.GONE
+        button.visibility = View.GONE
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(bars.left + 32, bars.top + 32, bars.right + 32, bars.bottom + 32)
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        ViewCompat.requestApplyInsets(layout)
+        ViewCompat.requestApplyInsets(root)
         button.setOnClickListener { pendingApk?.let { install(it) } ?: checkForUpdates() }
     }
 
