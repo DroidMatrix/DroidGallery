@@ -8,12 +8,12 @@ def signingReady = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].eve
 android {
     namespace 'org.droidmatrix.droidgallery'
     compileSdk 35
-    defaultConfig { applicationId 'org.droidmatrix.droidgallery'; minSdk 26; targetSdk 35; versionCode 3; versionName '0.1.0-alpha.3' }
+    defaultConfig { applicationId 'org.droidmatrix.droidgallery'; minSdk 26; targetSdk 35; versionCode 4; versionName '0.1.0-alpha.4' }
     signingConfigs { release { if (signingReady) { storeFile file(signingValues.getProperty('storeFile')); storePassword signingValues.getProperty('storePassword'); keyAlias signingValues.getProperty('keyAlias'); keyPassword signingValues.getProperty('keyPassword') } } }
     buildTypes { release { signingConfig signingConfigs.release; minifyEnabled false } }
     buildFeatures { buildConfig true }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = '17' }
 }
-dependencies { implementation 'androidx.core:core:1.15.0' }
+dependencies { implementation 'androidx.core:core:1.15.0'; implementation 'androidx.recyclerview:recyclerview:1.3.2' }
 tasks.configureEach { task -> if (task.name == 'packageRelease') task.doFirst { if (!signingReady) throw new GradleException('Release signing credentials are missing. Set DROIDGALLERY_SIGNING_PROPERTIES.') } }

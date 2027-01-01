@@ -1,6 +1,7 @@
 package org.droidmatrix.droidgallery
 
 import android.app.Activity
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -27,11 +28,23 @@ class MainActivity : Activity() {
     private var awaitingPermission = false
     private lateinit var status: TextView
     private lateinit var button: Button
+    private lateinit var gallery: GalleryView
+    private lateinit var accessMessage: TextView
+    private var currentTab = 0
+    private var requestedMedia = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
         val root = FrameLayout(this)
+        gallery = GalleryView(this)
+        root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
+        accessMessage = TextView(this).apply {
+            text = "Allow photo access to see your gallery. Tap to open app settings."
+            gravity = Gravity.CENTER; textSize = 15f; setPadding(dp(24), 0, dp(24), 0)
+            setOnClickListener { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+        }
+        root.addView(accessMessage, FrameLayout.LayoutParams(-1, -1))
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(16), dp(16), dp(16), dp(88)) }
         val greeting = TextView(this).apply { text = "Hello World"; textSize = 28f; gravity = Gravity.CENTER }
         status = TextView(this).apply { text = "Alpha • ${BuildConfig.VERSION_NAME}"; gravity = Gravity.CENTER }
@@ -41,14 +54,19 @@ class MainActivity : Activity() {
         layout.addView(button)
         root.addView(layout, FrameLayout.LayoutParams(-1, -1))
         val bar = BottomBar(this) { index ->
-            greeting.visibility = if (index == 3) View.GONE else View.VISIBLE
-            greeting.text = when (index) { 0 -> "Hello World"; 1 -> "Boards coming soon"; else -> "Search coming soon" }
+            currentTab = index
+            updateHomeVisibility()
+            layout.visibility = if (index == 0) View.GONE else View.VISIBLE
+            greeting.visibility = if (index == 3 || index == 0) View.GONE else View.VISIBLE
+            greeting.text = if (index == 1) "Boards coming soon" else "Search coming soon"
             status.visibility = if (index == 3) View.VISIBLE else View.GONE
             button.visibility = if (index == 3) View.VISIBLE else View.GONE
         }
         root.addView(bar, FrameLayout.LayoutParams(-1, dp(60), Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(12)) })
         status.visibility = View.GONE
         button.visibility = View.GONE
+        layout.visibility = View.GONE
+        updateHomeVisibility()
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -61,11 +79,40 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (::gallery.isInitialized) {
+            updateHomeVisibility()
+            if (hasMediaAccess()) gallery.reload()
+            else if (!requestedMedia) { requestedMedia = true; requestMediaAccess() }
+        }
         if (awaitingPermission) {
             awaitingPermission = false
             pendingApk?.let { if (packageManager.canRequestPackageInstalls()) install(it) else status.text = "Allow installs from DroidGallery, then tap Install update." }
         }
     }
+
+    private fun hasMediaAccess(): Boolean {
+        fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        return if (Build.VERSION.SDK_INT >= 34) granted(Manifest.permission.READ_MEDIA_IMAGES) || granted(Manifest.permission.READ_MEDIA_VIDEO) || granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        else if (Build.VERSION.SDK_INT >= 33) granted(Manifest.permission.READ_MEDIA_IMAGES) || granted(Manifest.permission.READ_MEDIA_VIDEO)
+        else granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    private fun requestMediaAccess() {
+        val permissions = if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            else if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+            else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        requestPermissions(permissions, 101)
+    }
+    @Deprecated("Android permission callback")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101) { updateHomeVisibility(); if (hasMediaAccess()) gallery.reload() }
+    }
+    private fun updateHomeVisibility() {
+        val access = hasMediaAccess()
+        gallery.visibility = if (currentTab == 0 && access) View.VISIBLE else View.GONE
+        accessMessage.visibility = if (currentTab == 0 && !access) View.VISIBLE else View.GONE
+    }
+    override fun onDestroy() { if (::gallery.isInitialized) gallery.close(); super.onDestroy() }
 
     private fun checkForUpdates() {
         button.isEnabled = false
