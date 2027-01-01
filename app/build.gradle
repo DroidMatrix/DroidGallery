@@ -1,0 +1,19 @@
+import java.util.Properties
+plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
+def signingPath = System.getenv('DROIDGALLERY_SIGNING_PROPERTIES') ?: "${System.getProperty('user.home')}/.config/android-vitals-signing/original-signing.properties"
+def signingValues = new Properties()
+def signingFile = file(signingPath)
+if (signingFile.exists()) signingFile.withInputStream { signingValues.load(it) }
+def signingReady = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].every { signingValues.getProperty(it) }
+android {
+    namespace 'org.droidmatrix.droidgallery'
+    compileSdk 35
+    defaultConfig { applicationId 'org.droidmatrix.droidgallery'; minSdk 26; targetSdk 35; versionCode 1; versionName '0.1.0-alpha.1' }
+    signingConfigs { release { if (signingReady) { storeFile file(signingValues.getProperty('storeFile')); storePassword signingValues.getProperty('storePassword'); keyAlias signingValues.getProperty('keyAlias'); keyPassword signingValues.getProperty('keyPassword') } } }
+    buildTypes { release { signingConfig signingConfigs.release; minifyEnabled false } }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = '17' }
+}
+dependencies { implementation 'androidx.core:core:1.15.0' }
+tasks.configureEach { task -> if (task.name == 'packageRelease') task.doFirst { if (!signingReady) throw new GradleException('Release signing credentials are missing. Set DROIDGALLERY_SIGNING_PROPERTIES.') } }
