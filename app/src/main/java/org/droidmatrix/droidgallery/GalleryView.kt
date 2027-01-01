@@ -136,7 +136,9 @@ class GalleryView(context: Context) : FrameLayout(context) {
             set(value) { if (field != value) { field = value; requestLayout() } }
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
-            super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec((width * ratio).toInt(), MeasureSpec.EXACTLY))
+            val contentWidth = (width - paddingLeft - paddingRight).coerceAtLeast(1)
+            val height = (contentWidth * ratio).toInt().coerceAtLeast(1) + paddingTop + paddingBottom
+            super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
         }
     }
     private inner class Holder(val cell: MediaCell, val image: ImageView, val badge: TextView) : RecyclerView.ViewHolder(cell) { var key: String? = null }
