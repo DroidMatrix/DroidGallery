@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private var currentTab = 0
     private var requestedMedia = false
     private var viewer: PhotoViewer? = null
+    private lateinit var bar: BottomBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,8 +44,10 @@ class MainActivity : Activity() {
                 try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                 catch (_: android.content.ActivityNotFoundException) { android.widget.Toast.makeText(this, "No video player available", android.widget.Toast.LENGTH_SHORT).show() }
             } else {
-                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(it) }, { current, direction -> gallery.adjacentPhoto(current, direction) }) { viewer?.let { root.removeView(it) }; viewer = null }
+                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(it) }, { current, direction -> gallery.adjacentPhoto(current, direction) }) { closeViewer() }
                 viewer = photoViewer
+                bar.visibility = View.GONE
+                photoViewer.elevation = dp(12).toFloat()
                 root.addView(photoViewer, FrameLayout.LayoutParams(-1, -1))
             }
         }
@@ -63,7 +66,7 @@ class MainActivity : Activity() {
         layout.addView(status)
         layout.addView(button)
         root.addView(layout, FrameLayout.LayoutParams(-1, -1))
-        val bar = BottomBar(this) { index ->
+        bar = BottomBar(this) { index ->
             currentTab = index
             updateHomeVisibility()
             layout.visibility = if (index == 0) View.GONE else View.VISIBLE
@@ -100,9 +103,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun closeViewer() {
+        (viewer?.parent as? FrameLayout)?.removeView(viewer)
+        viewer = null
+        if (::bar.isInitialized) bar.visibility = View.VISIBLE
+    }
     @Deprecated("Back button support")
     override fun onBackPressed() {
-        if (viewer != null) { (viewer?.parent as? FrameLayout)?.removeView(viewer); viewer = null } else super.onBackPressed()
+        if (viewer != null) closeViewer() else super.onBackPressed()
     }
 
     private fun hasMediaAccess(): Boolean {
