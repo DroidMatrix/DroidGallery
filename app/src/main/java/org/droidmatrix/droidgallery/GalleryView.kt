@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -15,13 +16,13 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
-import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
 
 /** Media metadata is read a page at a time; original images are never copied. */
 class GalleryView(context: Context) : FrameLayout(context) {
-    private data class Media(val uri: Uri, val id: Long, val video: Boolean)
+    private data class Media(val uri: Uri, val id: Long, val video: Boolean, val ratio: Float)
     private val worker = Executors.newSingleThreadExecutor()
     private val thumbnails = Executors.newFixedThreadPool(2)
     private val cache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
@@ -38,14 +39,15 @@ class GalleryView(context: Context) : FrameLayout(context) {
     private val pageSize = 80
     private var closed = false
     init {
-        grid.layoutManager = GridLayoutManager(context, 2)
+        grid.layoutManager = StaggeredGridLayoutManager(2, StaggeredGridLayoutManager.VERTICAL)
         grid.adapter = adapter
         grid.clipToPadding = false
         val p = (4 * resources.displayMetrics.density).toInt()
         grid.setPadding(p, p, p, (88 * resources.displayMetrics.density).toInt())
         grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                if ((recyclerView.layoutManager as GridLayoutManager).findLastVisibleItemPosition() >= media.size - 12) loadNext()
+                val last = (recyclerView.layoutManager as StaggeredGridLayoutManager).findLastVisibleItemPositions(null).maxOrNull() ?: -1
+                if (last >= media.size - 12) loadNext()
             }
         })
         addView(grid, LayoutParams(-1, -1))
@@ -67,17 +69,22 @@ class GalleryView(context: Context) : FrameLayout(context) {
                 val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)" + if (Build.VERSION.SDK_INT >= 29) " AND ${MediaStore.MediaColumns.IS_PENDING}=0" else ""
                 val arguments = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(), MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
                 val page = mutableListOf<Media>()
-                val cursor = context.contentResolver.query(files, arrayOf(MediaStore.MediaColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE), selection, arguments,
+                val cursor = context.contentResolver.query(files, arrayOf(MediaStore.MediaColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT), selection, arguments,
                     "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC") ?: error("Media unavailable")
                 cursor.use {
                     val idColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                     val typeColumn = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                    val widthColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
+                    val heightColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
                     if (currentOffset > 0) it.moveToPosition(currentOffset - 1)
                     while (page.size < pageSize && it.moveToNext()) {
                         val id = it.getLong(idColumn)
                         val video = it.getInt(typeColumn) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
                         val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                        page.add(Media(ContentUris.withAppendedId(base, id), id, video))
+                        val width = it.getInt(widthColumn)
+                        val height = it.getInt(heightColumn)
+                        val ratio = if (width > 0 && height > 0) (height.toFloat() / width).coerceIn(0.6f, 2.0f) else 1f
+                        page.add(Media(ContentUris.withAppendedId(base, id), id, video, ratio))
                     }
                 }
                 post {
@@ -93,31 +100,39 @@ class GalleryView(context: Context) : FrameLayout(context) {
         }
     }
     fun close() { closed = true; generation++; worker.shutdownNow(); thumbnails.shutdownNow(); cache.evictAll() }
-    private inner class Holder(val cell: FrameLayout, val image: ImageView, val badge: TextView) : RecyclerView.ViewHolder(cell) { var key: String? = null }
+    private class MediaCell(context: Context) : FrameLayout(context) {
+        var ratio: Float = 1f
+            set(value) { if (field != value) { field = value; requestLayout() } }
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec((width * ratio).toInt(), MeasureSpec.EXACTLY))
+        }
+    }
+    private inner class Holder(val cell: MediaCell, val image: ImageView, val badge: TextView) : RecyclerView.ViewHolder(cell) { var key: String? = null }
     private inner class MediaAdapter : RecyclerView.Adapter<Holder>() {
         override fun getItemCount() = media.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-            val cell = object : FrameLayout(parent.context) {
-                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                    val size = MeasureSpec.getSize(widthMeasureSpec)
-                    super.onMeasure(MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY))
-                }
-            }
+            val cell = MediaCell(parent.context)
             val p = (3 * resources.displayMetrics.density).toInt(); cell.setPadding(p, p, p, p)
             cell.layoutParams = RecyclerView.LayoutParams(-1, -2)
-            val image = ImageView(parent.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0xffe8e8e8.toInt()) }
+            val image = ImageView(parent.context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply { setColor(0xffe8e8e8.toInt()); cornerRadius = 14 * resources.displayMetrics.density }
+                clipToOutline = true
+            }
             val badge = TextView(parent.context).apply { text = "▶"; setTextColor(Color.WHITE); textSize = 18f; setShadowLayer(3f, 0f, 1f, Color.BLACK); gravity = Gravity.CENTER }
             cell.addView(image, LayoutParams(-1, -1)); cell.addView(badge, LayoutParams((36 * resources.displayMetrics.density).toInt(), (36 * resources.displayMetrics.density).toInt(), Gravity.BOTTOM or Gravity.END))
             return Holder(cell, image, badge)
         }
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = media[position]; val key = item.uri.toString(); holder.key = key
+            holder.cell.ratio = item.ratio
             holder.badge.visibility = if (item.video) View.VISIBLE else View.GONE
             holder.image.contentDescription = if (item.video) "Video thumbnail" else "Photo thumbnail"
             holder.image.setImageBitmap(cache.get(key))
             if (cache.get(key) == null) thumbnails.execute {
                 val bitmap = try {
-                    if (Build.VERSION.SDK_INT >= 29) context.contentResolver.loadThumbnail(item.uri, Size(480, 480), null)
+                    if (Build.VERSION.SDK_INT >= 29) context.contentResolver.loadThumbnail(item.uri, Size(480, (480 * item.ratio).toInt()), null)
                     else if (item.video) @Suppress("DEPRECATION") MediaStore.Video.Thumbnails.getThumbnail(context.contentResolver, item.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
                     else @Suppress("DEPRECATION") MediaStore.Images.Thumbnails.getThumbnail(context.contentResolver, item.id, MediaStore.Images.Thumbnails.MINI_KIND, null)
                 } catch (_: Exception) { null }
