@@ -25,7 +25,7 @@ import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
 
 /** Media metadata is read a page at a time; original images are never copied. */
-class GalleryView(context: Context) : FrameLayout(context) {
+class GalleryView(context: Context, private val onOpen: (Uri, Boolean) -> Unit) : FrameLayout(context) {
     private data class Media(val uri: Uri, val id: Long, val video: Boolean, val ratio: Float)
     private val worker = Executors.newSingleThreadExecutor()
     private val thumbnails = Executors.newFixedThreadPool(2)
@@ -103,7 +103,7 @@ class GalleryView(context: Context) : FrameLayout(context) {
             }
         }
     }
-    private fun decodePhoto(uri: Uri): Bitmap? {
+    fun decodePhoto(uri: Uri): Bitmap? {
         if (Build.VERSION.SDK_INT >= 28) {
             return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
                 var sample = 1
@@ -160,6 +160,7 @@ class GalleryView(context: Context) : FrameLayout(context) {
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = media[position]; val key = item.uri.toString(); holder.key = key
             holder.cell.ratio = item.ratio
+            holder.cell.setOnClickListener { onOpen(item.uri, item.video) }
             holder.badge.visibility = if (item.video) View.VISIBLE else View.GONE
             holder.image.contentDescription = if (item.video) "Video thumbnail" else "Photo thumbnail"
             val cached = cache.get(key)

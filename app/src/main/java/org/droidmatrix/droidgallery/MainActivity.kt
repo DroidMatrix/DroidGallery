@@ -32,12 +32,22 @@ class MainActivity : Activity() {
     private lateinit var accessMessage: TextView
     private var currentTab = 0
     private var requestedMedia = false
+    private var viewer: PhotoViewer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
         val root = FrameLayout(this)
-        gallery = GalleryView(this)
+        gallery = GalleryView(this) { uri, video ->
+            if (video) {
+                try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+                catch (_: android.content.ActivityNotFoundException) { android.widget.Toast.makeText(this, "No video player available", android.widget.Toast.LENGTH_SHORT).show() }
+            } else {
+                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(uri) }) { viewer?.let { root.removeView(it) }; viewer = null }
+                viewer = photoViewer
+                root.addView(photoViewer, FrameLayout.LayoutParams(-1, -1))
+            }
+        }
         root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         accessMessage = TextView(this).apply {
             text = "Allow photo access to see your gallery. Tap to open app settings."
@@ -88,6 +98,11 @@ class MainActivity : Activity() {
             awaitingPermission = false
             pendingApk?.let { if (packageManager.canRequestPackageInstalls()) install(it) else status.text = "Allow installs from DroidGallery, then tap Install update." }
         }
+    }
+
+    @Deprecated("Back button support")
+    override fun onBackPressed() {
+        if (viewer != null) { (viewer?.parent as? FrameLayout)?.removeView(viewer); viewer = null } else super.onBackPressed()
     }
 
     private fun hasMediaAccess(): Boolean {
