@@ -40,20 +40,27 @@ class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> 
     init {
         background = backdrop; isClickable = true
         addView(photo, LayoutParams(-1, -1))
-        val back = TextView(context).apply { text = "‹"; textSize = 32f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; contentDescription = "Back"; setOnClickListener { close() } }
+        val back = ImageView(context).apply { setImageResource(R.drawable.ic_arrow_left); setColorFilter(Color.WHITE); setPadding(dp(16), dp(16), dp(16), dp(16)); contentDescription = "Back"; setOnClickListener { close() } }
         top.addView(back, LinearLayout.LayoutParams(dp(56), dp(56)))
         addView(top, LayoutParams(-1, dp(56), Gravity.TOP))
-        fun action(label: String, symbol: String, enabled: Boolean = true, block: () -> Unit) {
-            val item = TextView(context).apply { text = "$symbol\n$label"; textSize = 12f; setTextColor(if (enabled) Color.WHITE else 0xff9b9b9b.toInt()); gravity = Gravity.CENTER; contentDescription = if (enabled) label else "$label, coming soon"; setOnClickListener { block() } }
+        fun action(label: String, iconId: Int, enabled: Boolean = true, block: () -> Unit) {
+            val item = TextView(context).apply {
+                text = label; textSize = 12f; setTextColor(if (enabled) Color.WHITE else 0xff9b9b9b.toInt()); gravity = Gravity.CENTER
+                contentDescription = if (enabled) label else "$label, coming soon"
+                val icon = context.getDrawable(iconId)!!.mutate()
+                icon.setTint(if (enabled) Color.WHITE else 0xff9b9b9b.toInt()); icon.setBounds(0, 0, dp(24), dp(24))
+                setCompoundDrawables(null, icon, null, null); compoundDrawablePadding = dp(4)
+                setOnClickListener { block() }
+            }
             bottom.addView(item, LinearLayout.LayoutParams(0, dp(62), 1f))
         }
-        action("Share", "↗") {
+        action("Share", R.drawable.ic_share_2) {
             val send = Intent(Intent.ACTION_SEND).setType(context.contentResolver.getType(uri) ?: "image/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             context.startActivity(Intent.createChooser(send, "Share photo"))
         }
-        action("Board", "▣", false) { Toast.makeText(context, "Boards are coming soon", Toast.LENGTH_SHORT).show() }
-        action("Details", "ⓘ") { showDetails() }
-        action("Delete", "×", false) { Toast.makeText(context, "Delete is coming soon", Toast.LENGTH_SHORT).show() }
+        action("Board", R.drawable.ic_bookmark, false) { Toast.makeText(context, "Boards are coming soon", Toast.LENGTH_SHORT).show() }
+        action("Details", R.drawable.ic_info) { showDetails() }
+        action("Delete", R.drawable.ic_trash, false) { Toast.makeText(context, "Delete is coming soon", Toast.LENGTH_SHORT).show() }
         addView(bottom, LayoutParams(-1, dp(68), Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(12)) })
         photo.setOnTouchListener { _, event -> handleTouch(event) }
         loadPhoto(uri)
