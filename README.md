@@ -4,7 +4,7 @@ DroidGallery is an open-source Android gallery project for your own photos, with
 
 ## Current status
 
-Home shows accessible photos and videos from Android MediaStore, newest first, with rounded, staggered thumbnails loaded in the background. Grant photo access when prompted; Android may allow selecting individual items. Tap a photo to view it, swipe sideways between loaded photos, or swipe down to dismiss. The viewer provides Share and Details; Board and Delete are not yet implemented. Videos open in an available external player. Boards and search are not yet implemented. The floating navigation includes an update button in Settings.
+Home shows accessible photos and videos from Android MediaStore, newest first, with rounded, staggered thumbnails loaded in the background. Grant photo access when prompted; Android may allow selecting individual items. Tap a photo to view it, pinch to zoom and pan, swipe sideways between loaded photos at normal size, or swipe down to dismiss. The viewer provides Share and Details; Board and Delete are not yet implemented. Videos open in an available external player. Boards and search are not yet implemented. The floating navigation includes an update button in Settings.
 
 The update button downloads an APK and opens Android's installer for your confirmation. Android may ask you to allow installs from DroidGallery. Release assets are checked for the app package, newer version and matching signing certificate.
 
