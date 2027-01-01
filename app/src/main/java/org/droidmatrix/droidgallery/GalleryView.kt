@@ -3,6 +3,10 @@ package org.droidmatrix.droidgallery
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -83,7 +87,7 @@ class GalleryView(context: Context) : FrameLayout(context) {
                         val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                         val width = it.getInt(widthColumn)
                         val height = it.getInt(heightColumn)
-                        val ratio = if (width > 0 && height > 0) (height.toFloat() / width).coerceIn(0.6f, 2.0f) else 1f
+                        val ratio = if (width > 0 && height > 0) (height.toFloat() / width).coerceIn(0.125f, 8f) else 1f
                         page.add(Media(ContentUris.withAppendedId(base, id), id, video, ratio))
                     }
                 }
@@ -98,6 +102,33 @@ class GalleryView(context: Context) : FrameLayout(context) {
                 post { if (!closed && token == generation) { loading = false; hasMore = false; empty.text = "Could not load media. Check photo access and try again."; empty.visibility = View.VISIBLE } }
             }
         }
+    }
+    private fun decodePhoto(uri: Uri): Bitmap? {
+        if (Build.VERSION.SDK_INT >= 28) {
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+                var sample = 1
+                while (maxOf(info.size.width, info.size.height) / sample > 1200) sample *= 2
+                decoder.setTargetSampleSize(sample)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1200) sample *= 2
+        val bitmap = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) } ?: return null
+        val orientation = try { context.contentResolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) } } catch (_: Exception) { null }
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.setRotate(90f); matrix.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.setRotate(270f); matrix.postScale(-1f, 1f) }
+        }
+        return if (matrix.isIdentity) bitmap else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
     fun close() { closed = true; generation++; worker.shutdownNow(); thumbnails.shutdownNow(); cache.evictAll() }
     private class MediaCell(context: Context) : FrameLayout(context) {
@@ -116,7 +147,7 @@ class GalleryView(context: Context) : FrameLayout(context) {
             val p = (3 * resources.displayMetrics.density).toInt(); cell.setPadding(p, p, p, p)
             cell.layoutParams = RecyclerView.LayoutParams(-1, -2)
             val image = ImageView(parent.context).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
+                scaleType = ImageView.ScaleType.FIT_CENTER
                 background = GradientDrawable().apply { setColor(0xffe8e8e8.toInt()); cornerRadius = 14 * resources.displayMetrics.density }
                 clipToOutline = true
             }
@@ -129,14 +160,16 @@ class GalleryView(context: Context) : FrameLayout(context) {
             holder.cell.ratio = item.ratio
             holder.badge.visibility = if (item.video) View.VISIBLE else View.GONE
             holder.image.contentDescription = if (item.video) "Video thumbnail" else "Photo thumbnail"
-            holder.image.setImageBitmap(cache.get(key))
-            if (cache.get(key) == null) thumbnails.execute {
+            val cached = cache.get(key)
+            holder.image.setImageBitmap(cached)
+            if (cached != null && !item.video && cached.width > 0) holder.cell.ratio = (cached.height.toFloat() / cached.width).coerceIn(0.125f, 8f)
+            if (cached == null) thumbnails.execute {
                 val bitmap = try {
-                    if (Build.VERSION.SDK_INT >= 29) context.contentResolver.loadThumbnail(item.uri, Size(480, (480 * item.ratio).toInt()), null)
-                    else if (item.video) @Suppress("DEPRECATION") MediaStore.Video.Thumbnails.getThumbnail(context.contentResolver, item.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
-                    else @Suppress("DEPRECATION") MediaStore.Images.Thumbnails.getThumbnail(context.contentResolver, item.id, MediaStore.Images.Thumbnails.MINI_KIND, null)
+                    if (!item.video) decodePhoto(item.uri)
+                    else if (Build.VERSION.SDK_INT >= 29) context.contentResolver.loadThumbnail(item.uri, Size(480, (480 * item.ratio).toInt().coerceIn(60, 1200)), null)
+                    else @Suppress("DEPRECATION") MediaStore.Video.Thumbnails.getThumbnail(context.contentResolver, item.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
                 } catch (_: Exception) { null }
-                if (bitmap != null && !closed) { cache.put(key, bitmap); holder.image.post { if (!closed && holder.key == key) holder.image.setImageBitmap(bitmap) } }
+                if (bitmap != null && !closed) { cache.put(key, bitmap); holder.image.post { if (!closed && holder.key == key) { if (!item.video && bitmap.width > 0) holder.cell.ratio = (bitmap.height.toFloat() / bitmap.width).coerceIn(0.125f, 8f); holder.image.setImageBitmap(bitmap) } } }
             }
         }
         override fun onViewRecycled(holder: Holder) { holder.key = null; holder.image.setImageDrawable(null) }
