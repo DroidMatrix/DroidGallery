@@ -88,6 +88,7 @@ class MainActivity : Activity() {
                     PhotoQuickAction.BOARD -> addPhotoToBoard(uri)
                     PhotoQuickAction.SHARE -> sharePhoto(this, uri)
                     PhotoQuickAction.DETAILS -> showPhotoDetails(this, uri)
+                    PhotoQuickAction.TRASH -> movePhotoToTrash(uri)
                     null -> Unit
                 }
             }.also { quickActions = it }

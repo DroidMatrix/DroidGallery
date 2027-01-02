@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -17,10 +18,11 @@ import android.widget.ImageView
 import android.widget.TextView
 import kotlin.math.abs
 
-enum class PhotoQuickAction(val label: String, val icon: Int) {
+enum class PhotoQuickAction(val label: String, val icon: Int, val minSdk: Int = 26) {
     BOARD("Move to board", R.drawable.ic_bookmark),
     SHARE("Share", R.drawable.ic_share_2),
-    DETAILS("Details", R.drawable.ic_info)
+    DETAILS("Details", R.drawable.ic_info),
+    TRASH("Move to Trash", R.drawable.ic_trash, 30)
 }
 
 fun sharePhoto(context: Context, uri: Uri) {
@@ -55,7 +57,7 @@ class PhotoQuickActions private constructor(
 ) : FrameLayout(host.context) {
     private val origin = IntArray(2)
     private val bounds = Rect()
-    private val actions = PhotoQuickAction.entries
+    private val actions = PhotoQuickAction.entries.filter { Build.VERSION.SDK_INT >= it.minSdk }
     private val scrim = View(context).apply { setBackgroundColor(0x99000000.toInt()); alpha = 0f }
     private val card = ImageView(context).apply {
         alpha = 0f
@@ -120,8 +122,9 @@ class PhotoQuickActions private constructor(
             location[0] - origin[0] + fullWidth, location[1] - origin[1] + fullHeight)
 
         val edge = dp(12)
-        val buttonSize = dp(50)
         val gap = dp(8)
+        val available = width - edge * 2 - gap * (buttons.size - 1)
+        val buttonSize = minOf(dp(50), (available / buttons.size).coerceAtLeast(1))
         val menuWidth = buttonSize * buttons.size + gap * (buttons.size - 1)
         val menuHeight = buttonSize + dp(32)
         val maxPhotoHeight = (height - menuHeight - edge * 3).coerceAtLeast(dp(48))
