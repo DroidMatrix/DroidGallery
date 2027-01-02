@@ -113,7 +113,7 @@ class BoardsStore(context: Context) {
     }
 
     fun members(id: Uri): List<Uri> = children(id)
-        .filter { it.mime.startsWith("image/") }
+        .filter { it.mime.startsWith("image/") && !it.name.startsWith('.') }
         .sortedByDescending { it.modified }
         .map { it.uri }
 

@@ -18,7 +18,8 @@ class GallerySettingsView(
     context: Context,
     manageMedia: () -> Unit,
     connectBoards: () -> Unit,
-    manageInstalls: () -> Unit
+    manageInstalls: () -> Unit,
+    openTrash: () -> Unit
 ) : ScrollView(context) {
     private val ink = 0xff181819.toInt()
     private val muted = 0xff514c48.toInt()
@@ -42,6 +43,26 @@ class GallerySettingsView(
     }
     val updateButton = actionButton("Check for updates", true)
 
+    private val trashCount = label(false)
+    private val trashRow = row(R.drawable.ic_trash, "Trash").let { (view, _) ->
+        view.apply {
+            minimumHeight = dp(52)
+            contentDescription = "Open Trash"
+            background = surface(0xfff0ebe7.toInt(), 18)
+            addView(trashCount)
+            addView(label(true).apply { text = "›"; setPadding(dp(10), 0, dp(4), 0) })
+            setOnClickListener { openTrash() }
+        }
+    }
+
+    fun setTrashCount(count: Int?) {
+        trashCount.text = when (count) {
+            null -> ""
+            1 -> "1 photo"
+            else -> "$count photos"
+        }
+    }
+
     init {
         clipToPadding = false
         setPadding(dp(14), dp(14), dp(14), dp(88))
@@ -57,6 +78,8 @@ class GallerySettingsView(
         updates.addView(updateButton, LinearLayout.LayoutParams(-1, -2).apply {
             setMargins(dp(14), dp(12), dp(14), dp(14))
         })
+        if (android.os.Build.VERSION.SDK_INT >= 30) content.addView(trashRow)
+
     }
 
     fun showPermissions(mediaAccess: String, connected: Boolean, canInstall: Boolean) {

@@ -35,6 +35,8 @@ class MainActivity : Activity() {
     private var currentTab = 0
     private lateinit var settingsView: GallerySettingsView
     private lateinit var vault: TextView
+    private var trashView: TrashView? = null
+    private var trashOpen = false
     private var viewer: PhotoViewer? = null
     private lateinit var bar: BottomBar
 
@@ -42,6 +44,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         pendingBoardName = savedInstanceState?.getString("pendingBoardName")
         currentTab = savedInstanceState?.getInt("currentTab") ?: 0
+        trashOpen = Build.VERSION.SDK_INT >= 30 && savedInstanceState?.getBoolean("trashOpen") == true
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
         val root = FrameLayout(this)
         boardStore = BoardsStore(this)
@@ -50,7 +53,7 @@ class MainActivity : Activity() {
                 try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                 catch (_: android.content.ActivityNotFoundException) { android.widget.Toast.makeText(this, "No video player available", android.widget.Toast.LENGTH_SHORT).show() }
             } else {
-                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(it) }, { current, direction -> if (fromBoard) boardsView.adjacent(current, direction) else gallery.adjacentPhoto(current, direction) }, { selected -> addPhotoToBoard(selected) }) { closeViewer() }
+                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(it) }, { current, direction -> if (fromBoard) boardsView.adjacent(current, direction) else gallery.adjacentPhoto(current, direction) }, { selected -> addPhotoToBoard(selected) }, ::movePhotoToTrash) { closeViewer() }
                 viewer = photoViewer
                 bar.visibility = View.GONE
                 photoViewer.elevation = dp(12).toFloat()
@@ -69,7 +72,12 @@ class MainActivity : Activity() {
         root.addView(boardsView, FrameLayout.LayoutParams(-1, -1))
         vault = TextView(this).apply { text = "Vault coming soon"; textSize = 28f; gravity = Gravity.CENTER }
         root.addView(vault, FrameLayout.LayoutParams(-1, -1))
-        settingsView = GallerySettingsView(this, ::manageMediaAccess, ::connectBoardsFolder, ::manageInstallAccess)
+        settingsView = GallerySettingsView(this, ::manageMediaAccess, ::connectBoardsFolder, ::manageInstallAccess, ::openTrash)
+        if (Build.VERSION.SDK_INT >= 30) {
+            trashView = TrashView(this, ::closeTrash, ::handleTrashSelection).also {
+                root.addView(it, FrameLayout.LayoutParams(-1, -1))
+            }
+        }
         status = settingsView.updateStatus
         button = settingsView.updateButton
         root.addView(settingsView, FrameLayout.LayoutParams(-1, -1))
@@ -92,6 +100,7 @@ class MainActivity : Activity() {
             updateHomeVisibility()
             if (hasMediaAccess()) { if (viewer == null) gallery.reload() }
             refreshPermissions()
+            if (currentTab == 3) refreshTrash(showLoading = false)
         }
         if (awaitingPermission) {
             awaitingPermission = false
@@ -105,7 +114,9 @@ class MainActivity : Activity() {
         updateHomeVisibility()
         boardsView.visibility = if (index == 1) View.VISIBLE else View.GONE
         vault.visibility = if (index == 2) View.VISIBLE else View.GONE
-        settingsView.visibility = if (index == 3) View.VISIBLE else View.GONE
+        settingsView.visibility = if (index == 3 && !trashOpen) View.VISIBLE else View.GONE
+        trashView?.visibility = if (trashOpen) View.VISIBLE else View.GONE
+        bar.visibility = if (trashOpen) View.GONE else View.VISIBLE
         if (index == 1) {
             boardsView.refresh()
             val draft = pendingBoardName
@@ -114,7 +125,10 @@ class MainActivity : Activity() {
                 boardsView.promptCreate(draft)
             }
         }
-        if (index == 3) refreshPermissions()
+        if (index == 3) {
+            refreshPermissions()
+            refreshTrash(showLoading = trashOpen)
+        }
     }
 
     private fun refreshPermissions() {
@@ -158,6 +172,53 @@ class MainActivity : Activity() {
         ))
     }
 
+    private fun openTrash() {
+        if (Build.VERSION.SDK_INT < 30) return
+        trashOpen = true
+        showTab(3)
+    }
+
+    private fun closeTrash() {
+        if (Build.VERSION.SDK_INT < 30) return
+        trashView?.clearSelection()
+        trashOpen = false
+        showTab(3)
+    }
+
+    private fun refreshTrash(showLoading: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            trashView?.refresh(showLoading, settingsView::setTrashCount)
+        }
+    }
+
+    private fun movePhotoToTrash(uri: Uri) {
+        if (Build.VERSION.SDK_INT < 30) return
+        try {
+            val media = if (uri.authority == android.provider.MediaStore.AUTHORITY) uri
+                else android.provider.MediaStore.getMediaUri(this, uri)
+            if (media == null) {
+                boardMessage("Android could not find this photo in shared media.")
+                return
+            }
+            val request = android.provider.MediaStore.createTrashRequest(contentResolver, listOf(media), true)
+            startIntentSenderForResult(request.intentSender, 203, null, 0, 0, 0)
+        } catch (_: Exception) {
+            boardMessage("Could not move this photo to Trash.")
+        }
+    }
+
+    private fun handleTrashSelection(photos: List<Uri>, permanent: Boolean) {
+        if (Build.VERSION.SDK_INT < 30 || photos.isEmpty()) return
+        try {
+            val request = if (permanent) android.provider.MediaStore.createDeleteRequest(contentResolver, photos)
+                else android.provider.MediaStore.createTrashRequest(contentResolver, photos, false)
+            startIntentSenderForResult(request.intentSender, if (permanent) 205 else 204, null, 0, 0, 0)
+        } catch (_: Exception) {
+            boardMessage("Could not complete the Trash action.")
+            refreshTrash(showLoading = false)
+        }
+    }
+
     private fun closeViewer() {
         (viewer?.parent as? FrameLayout)?.removeView(viewer)
         viewer = null
@@ -166,13 +227,14 @@ class MainActivity : Activity() {
     }
     @Deprecated("Back button support")
     override fun onBackPressed() {
-        if (viewer != null) closeViewer() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
+        if (viewer != null) closeViewer() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("pendingBoardName", pendingBoardName)
         outState.putInt("currentTab", currentTab)
+        outState.putBoolean("trashOpen", trashOpen)
     }
 
     private fun connectBoardsFolder() {
@@ -202,6 +264,16 @@ class MainActivity : Activity() {
                     boardMessage(error.message ?: "Could not set up the board folder.")
                     if (boardStore.hasAccess() && pendingBoardName != null) showTab(1)
                 }
+            }
+            203, 204, 205 -> if (resultCode == RESULT_OK) {
+                if (requestCode == 203) {
+                    closeViewer()
+                    boardMessage("Moved to Trash")
+                } else if (Build.VERSION.SDK_INT >= 30) {
+                    trashView?.clearSelection()
+                }
+                gallery.reload()
+                refreshTrash(showLoading = false)
             }
             202 -> {
                 boardMessage(if (resultCode == RESULT_OK) "Photo moved" else "Copy saved. Original kept.")
@@ -285,7 +357,7 @@ class MainActivity : Activity() {
         gallery.visibility = if (currentTab == 0 && access) View.VISIBLE else View.GONE
         accessMessage.visibility = if (currentTab == 0 && !access) View.VISIBLE else View.GONE
     }
-    override fun onDestroy() { if (::gallery.isInitialized) gallery.close(); if (::boardsView.isInitialized) boardsView.close(); super.onDestroy() }
+    override fun onDestroy() { if (::gallery.isInitialized) gallery.close(); if (::boardsView.isInitialized) boardsView.close(); if (Build.VERSION.SDK_INT >= 30) trashView?.close(); super.onDestroy() }
 
     private fun checkForUpdates() {
         button.isEnabled = false

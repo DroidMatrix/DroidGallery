@@ -13,6 +13,7 @@ import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.MotionEvent
@@ -26,7 +27,7 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 
-class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> Bitmap?, private val neighbor: (Uri, Int) -> Uri?, private val addToBoard: (Uri) -> Unit, private val close: () -> Unit) : FrameLayout(context) {
+class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> Bitmap?, private val neighbor: (Uri, Int) -> Uri?, private val addToBoard: (Uri) -> Unit, private val moveToTrash: (Uri) -> Unit, private val close: () -> Unit) : FrameLayout(context) {
     private var uri = initialUri
     private val backdrop = ColorDrawable(Color.BLACK)
     private val photo = ImageView(context).apply { scaleType = ImageView.ScaleType.MATRIX; contentDescription = "Photo" }
@@ -83,7 +84,9 @@ class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> 
         }
         action("Board", R.drawable.ic_bookmark) { addToBoard(uri) }
         action("Details", R.drawable.ic_info) { showDetails() }
-        action("Delete", R.drawable.ic_trash, false) { Toast.makeText(context, "Delete is coming soon", Toast.LENGTH_SHORT).show() }
+        action("Delete", R.drawable.ic_trash, Build.VERSION.SDK_INT >= 30) {
+            if (Build.VERSION.SDK_INT >= 30) moveToTrash(uri)
+        }
         addView(bottom, LayoutParams(-1, dp(68), Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(12)) })
         photo.setOnTouchListener { _, event -> handleTouch(event) }
         loadPhoto(uri)
