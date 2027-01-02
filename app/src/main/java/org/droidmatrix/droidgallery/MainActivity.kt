@@ -15,6 +15,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
@@ -93,18 +94,7 @@ class MainActivity : Activity() {
             mediaViewer.elevation = dp(12).toFloat()
             root.addView(mediaViewer, FrameLayout.LayoutParams(-1, -1))
         }
-        gallery = GalleryView(this, { uri, video -> openMedia(uri, video, false) }) { uri, image, x, y ->
-            if (quickActions != null) null else PhotoQuickActions.show(root, image, x, y) { action ->
-                quickActions = null
-                when (action) {
-                    PhotoQuickAction.BOARD -> addPhotoToBoard(uri)
-                    PhotoQuickAction.SHARE -> sharePhoto(this, uri)
-                    PhotoQuickAction.DETAILS -> showPhotoDetails(this, uri)
-                    PhotoQuickAction.TRASH -> movePhotoToTrash(uri)
-                    null -> Unit
-                }
-            }.also { quickActions = it }
-        }
+        gallery = GalleryView(this, { uri, video -> openMedia(uri, video, false) }, ::openQuickActions)
         root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         accessMessage = TextView(this).apply {
             text = "Allow photos and videos to see your gallery. Tap to open Settings."
@@ -112,7 +102,8 @@ class MainActivity : Activity() {
             setOnClickListener { showTab(3) }
         }
         root.addView(accessMessage, FrameLayout.LayoutParams(-1, -1))
-        boardsView = BoardsView(this, boardStore, { gallery.decodePhoto(it) }, ::requestBoardStorage) { uri, video -> openMedia(uri, video, true) }
+        boardsView = BoardsView(this, boardStore, { gallery.decodePhoto(it) }, ::requestBoardStorage,
+            { uri, video -> openMedia(uri, video, true) }, ::openQuickActions)
         root.addView(boardsView, FrameLayout.LayoutParams(-1, -1))
         vault = TextView(this).apply { text = "Vault coming soon"; textSize = 28f; gravity = Gravity.CENTER }
         root.addView(vault, FrameLayout.LayoutParams(-1, -1))
@@ -142,6 +133,20 @@ class MainActivity : Activity() {
         savedInstanceState?.getString("videoUri")?.let {
             openMedia(Uri.parse(it), true, false, savedInstanceState.getInt("videoPosition"), autoplay = false)
         }
+    }
+
+    private fun openQuickActions(uri: Uri, image: ImageView, x: Float?, y: Float?): PhotoQuickActions? {
+        if (quickActions != null) return null
+        return PhotoQuickActions.show(root, image, x, y) { action ->
+            quickActions = null
+            when (action) {
+                PhotoQuickAction.BOARD -> addPhotoToBoard(uri)
+                PhotoQuickAction.SHARE -> sharePhoto(this, uri)
+                PhotoQuickAction.DETAILS -> showPhotoDetails(this, uri)
+                PhotoQuickAction.TRASH -> movePhotoToTrash(uri)
+                null -> Unit
+            }
+        }.also { quickActions = it }
     }
 
     override fun onPause() {

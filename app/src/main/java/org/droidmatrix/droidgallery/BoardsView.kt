@@ -22,34 +22,43 @@ import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
 
-class BoardsView(context: Context, private val store: BoardsStore, private val decode: (Uri) -> Bitmap?, private val connectFolder: (String?) -> Unit, private val openMedia: (Uri, Boolean) -> Unit) : LinearLayout(context) {
+class BoardsView(
+    context: Context,
+    private val store: BoardsStore,
+    private val decode: (Uri) -> Bitmap?,
+    private val connectFolder: (String?) -> Unit,
+    openMedia: (Uri, Boolean) -> Unit,
+    onHold: (Uri, ImageView, Float?, Float?) -> PhotoQuickActions?
+) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(n: Int) = (n * density + 0.5f).toInt()
     private val worker = Executors.newFixedThreadPool(2)
     private var generation = 0
     private var boardId: Uri? = null
+    private val mediaGrid = GalleryView(context, openMedia, onHold)
+    private val boardTitle = TextView(context).apply { textSize = 20f; setTypeface(null, Typeface.BOLD); setPadding(dp(12), 0, 0, 0); visibility = View.GONE }
     private val header = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private val search = EditText(context).apply { hint = "Search boards"; textSize = 15f; setSingleLine(); setPadding(dp(16), 0, dp(12), 0); background = rounded(0xfff0edeb.toInt(), 24) }
     private val create = TextView(context).apply { text = "+"; textSize = 27f; gravity = Gravity.CENTER; contentDescription = "Create board"; background = rounded(0xfff0edeb.toInt(), 24); setOnClickListener { promptCreate() } }
     private val scroll = ScrollView(context).apply { clipToPadding = false; setPadding(0, 0, 0, dp(90)) }
     private val grid = LinearLayout(context).apply { orientation = VERTICAL }
     init {
-        orientation = VERTICAL; setPadding(dp(16), dp(12), dp(16), 0)
+        orientation = VERTICAL; setPadding(0, dp(12), 0, 0)
         header.addView(search, LayoutParams(0, dp(48), 1f)); header.addView(create, LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
-        addView(header); scroll.addView(grid); addView(scroll, LayoutParams(-1, 0, 1f))
+        header.addView(boardTitle, LayoutParams(0, -2, 1f))
+        addView(header, LayoutParams(-1, -2).apply { setMargins(dp(16), 0, dp(16), 0) })
+        scroll.addView(grid)
+        addView(scroll, LayoutParams(-1, 0, 1f).apply { setMargins(dp(16), 0, dp(16), 0) })
+        addView(mediaGrid, LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
+        mediaGrid.visibility = View.GONE
         search.addTextChangedListener(object : TextWatcher { override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {} ; override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { if (boardId == null) render() }; override fun afterTextChanged(s: Editable?) {} })
         render()
     }
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
     fun refresh() { render() }
     fun isInsideBoard() = boardId != null
-    fun goBack() { boardId = null; render() }
-    fun adjacent(uri: Uri, direction: Int): Uri? {
-        val list = runCatching { boardId?.let(store::members) }.getOrNull()
-            ?.filterNot { it.video }?.map { it.uri } ?: return null
-        val index = list.indexOf(uri)
-        return if (index >= 0) list.getOrNull(index + direction) else null
-    }
+    fun goBack() { boardId = null; mediaGrid.clearBoard(); render() }
+    fun adjacent(uri: Uri, direction: Int): Uri? = mediaGrid.adjacentPhoto(uri, direction)
     fun promptCreate(draft: String = "") {
         val input = EditText(context).apply {
             hint = "Board name"; setSingleLine(); textSize = 16f
@@ -127,10 +136,14 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
     }
     private fun cover(uri: Uri, image: ImageView, token: Int) {
         worker.execute {
-            val thumbnail = if (Build.VERSION.SDK_INT >= 29) runCatching {
-                context.contentResolver.loadThumbnail(uri, Size(360, 360), null)
-            }.getOrNull() else null
-            val bitmap = thumbnail ?: runCatching { decode(uri) }.getOrNull()
+            val bitmap = if (runCatching { context.contentResolver.getType(uri)?.startsWith("video/") }.getOrNull() == true) {
+                videoThumbnail(context, uri, Size(360, 360))
+            } else {
+                val thumbnail = if (Build.VERSION.SDK_INT >= 29) runCatching {
+                    context.contentResolver.loadThumbnail(uri, Size(360, 360), null)
+                }.getOrNull() else null
+                thumbnail ?: runCatching { decode(uri) }.getOrNull()
+            }
             image.post { if (token == generation && bitmap != null) image.setImageBitmap(bitmap) }
         }
     }
@@ -138,6 +151,9 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
         try { renderFolders() }
         catch (_: Exception) {
             boardId = null
+            mediaGrid.visibility = View.GONE
+            scroll.visibility = View.VISIBLE
+            boardTitle.visibility = View.GONE
             grid.removeAllViews()
             search.visibility = View.VISIBLE
             create.text = "+"
@@ -149,13 +165,16 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
     private fun renderFolders() {
         generation++; val token = generation; grid.removeAllViews()
         if (boardId == null) {
+            boardTitle.visibility = View.GONE
+            mediaGrid.visibility = View.GONE
+            scroll.visibility = View.VISIBLE
             search.visibility = View.VISIBLE; create.text = "+"; create.contentDescription = "Create board"; create.setOnClickListener { promptCreate() }
             val boards = store.boards(search.text.toString().trim())
             if (boards.isEmpty()) { grid.addView(TextView(context).apply { text = if (search.text.isEmpty()) "No boards yet. Tap + to create one." else "No matching boards."; setTextColor(Color.DKGRAY); setPadding(0, dp(24), 0, 0) }); return }
             boards.chunked(2).forEach { pair ->
                 val line = LinearLayout(context).apply { orientation = HORIZONTAL }
                 pair.forEachIndexed { index, board ->
-                    val item = LinearLayout(context).apply { orientation = VERTICAL; setOnClickListener { boardId = board.id; render() } }
+                    val item = LinearLayout(context).apply { orientation = VERTICAL; setOnClickListener { boardTitle.text = board.name; boardId = board.id; render() } }
                     val coverLayout = LinearLayout(context).apply { orientation = HORIZONTAL; background = rounded(0xffe8e8e8.toInt(), 16); clipToOutline = true }
                     if (board.covers.isNotEmpty()) {
                         val main = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }; coverLayout.addView(main, LayoutParams(0, -1, 1.4f)); cover(board.covers[0], main, token)
@@ -174,44 +193,17 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
                 grid.addView(line, LayoutParams(-1, -2).apply { topMargin = dp(16) })
             }
         } else {
-            search.visibility = View.GONE; create.text = "‹"; create.contentDescription = "Back to boards"; create.setOnClickListener { goBack() }
+            search.visibility = View.GONE
+            scroll.visibility = View.GONE
+            boardTitle.visibility = View.VISIBLE
+            create.text = "‹"
+            create.contentDescription = "Back to boards"
+            create.setOnClickListener { goBack() }
             val id = boardId ?: return
-            val title = store.boards().firstOrNull { it.id == id }?.name ?: "Board"
-            grid.addView(TextView(context).apply { text = title; textSize = 20f; setTypeface(null, Typeface.BOLD); setPadding(0, dp(16), 0, dp(8)) })
-            val media = store.members(id)
-            if (media.isEmpty()) grid.addView(TextView(context).apply {
-                text = "No items yet. Hold a photo or video on Home to move it here."
-                setTextColor(Color.DKGRAY)
-            })
-            media.chunked(2).forEach { pair ->
-                val line = LinearLayout(context).apply { orientation = HORIZONTAL }
-                pair.forEachIndexed { index, item ->
-                    val tile = FrameLayout(context).apply {
-                        background = rounded(0xffe8e8e8.toInt(), 16)
-                        clipToOutline = true
-                        contentDescription = if (item.video) "Play video" else "Open photo"
-                        setOnClickListener { openMedia(item.uri, item.video) }
-                    }
-                    val image = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-                    tile.addView(image, FrameLayout.LayoutParams(-1, -1))
-                    if (item.video) {
-                        tile.addView(TextView(context).apply {
-                            text = "▶"
-                            gravity = Gravity.CENTER
-                            setTextColor(Color.WHITE)
-                            setShadowLayer(3f, 0f, 1f, Color.BLACK)
-                        }, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.BOTTOM or Gravity.END))
-                    }
-                    line.addView(tile, LayoutParams(0, dp(150), 1f).apply {
-                        if (index == 0) marginEnd = dp(6) else marginStart = dp(6)
-                    })
-                    cover(item.uri, image, token)
-                }
-                if (pair.size == 1) line.addView(View(context), LayoutParams(0, 1, 1f).apply { marginStart = dp(6) })
-                grid.addView(line, LayoutParams(-1, -2).apply { topMargin = dp(12) })
-            }
-
+            mediaGrid.visibility = View.VISIBLE
+            mediaGrid.showBoard(id) { store.members(id) }
         }
     }
-    fun close() { generation++; worker.shutdownNow() }
+
+    fun close() { generation++; worker.shutdownNow(); mediaGrid.close() }
 }

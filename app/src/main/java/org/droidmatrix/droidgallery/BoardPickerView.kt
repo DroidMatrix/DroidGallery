@@ -252,7 +252,9 @@ class BoardPickerView(
     private fun thumbnail(uri: Uri, target: ImageView) {
         target.tag = uri
         thumbnails.execute {
-            val bitmap = runCatching { context.contentResolver.loadThumbnail(uri, Size(144, 144), null) }.getOrNull()
+            val bitmap = runCatching { if (context.contentResolver.getType(uri)?.startsWith("video/") == true) {
+                    videoThumbnail(context, uri, Size(144, 144))
+                } else context.contentResolver.loadThumbnail(uri, Size(144, 144), null) }.getOrNull()
             target.post { if (!closed && target.tag == uri) target.setImageBitmap(bitmap) }
         }
     }

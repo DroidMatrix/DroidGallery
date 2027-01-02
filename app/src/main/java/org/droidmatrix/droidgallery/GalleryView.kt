@@ -31,7 +31,7 @@ class GalleryView(
     private val onOpen: (Uri, Boolean) -> Unit,
     private val onHold: (Uri, ImageView, Float?, Float?) -> PhotoQuickActions?
 ) : FrameLayout(context) {
-    private data class Media(val uri: Uri, val id: Long, val video: Boolean, val ratio: Float)
+    private data class Media(val uri: Uri, val video: Boolean, val ratio: Float)
     private val worker = Executors.newSingleThreadExecutor()
     private val thumbnails = Executors.newFixedThreadPool(2)
     private val cache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
@@ -46,7 +46,8 @@ class GalleryView(
     private var hasMore = true
     private var offset = 0
     private val pageSize = 80
-    private var closed = false
+    @Volatile private var closed = false
+    private var boardSource: Uri? = null
     init {
         grid.layoutManager = StaggeredGridLayoutManager(2, StaggeredGridLayoutManager.VERTICAL)
         grid.adapter = adapter
@@ -78,6 +79,42 @@ class GalleryView(
         empty.text = "Loading photos…"; empty.visibility = View.VISIBLE
         loadNext()
     }
+    fun showBoard(id: Uri, members: () -> List<BoardsStore.Member>) {
+        if (closed) return
+        val changed = boardSource != id
+        boardSource = id
+        val token = ++generation
+        hasMore = false
+        loading = false
+        if (changed) {
+            media.clear()
+            adapter.notifyDataSetChanged()
+            grid.scrollToPosition(0)
+            empty.text = "Loading board…"
+            empty.visibility = View.VISIBLE
+        }
+        worker.execute {
+            val result = runCatching { members().map { Media(it.uri, it.video, 0f) } }
+            post {
+                if (closed || token != generation) return@post
+                media.clear()
+                media.addAll(result.getOrDefault(emptyList()))
+                adapter.notifyDataSetChanged()
+                empty.text = if (result.isFailure) "Could not read this board." else
+                    "No items yet. Hold a photo or video on Home to move it here."
+                empty.visibility = if (media.isEmpty()) View.VISIBLE else View.GONE
+            }
+        }
+    }
+
+    fun clearBoard() {
+        generation++
+        boardSource = null
+        media.clear()
+        adapter.notifyDataSetChanged()
+        cache.evictAll()
+    }
+
     private fun loadNext() {
         if (closed || loading || !hasMore) return
         loading = true
@@ -104,7 +141,7 @@ class GalleryView(
                         val width = it.getInt(widthColumn)
                         val height = it.getInt(heightColumn)
                         val ratio = if (width > 0 && height > 0) (height.toFloat() / width).coerceIn(0.125f, 8f) else 1f
-                        page.add(Media(ContentUris.withAppendedId(base, id), id, video, ratio))
+                        page.add(Media(ContentUris.withAppendedId(base, id), video, ratio))
                     }
                 }
                 post {
@@ -216,23 +253,41 @@ class GalleryView(
         }
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = media[position]; val key = item.uri.toString(); holder.key = key
-            holder.cell.ratio = item.ratio
+            holder.cell.ratio = if (item.ratio > 0f) item.ratio else 1f
             holder.cell.setOnClickListener { onOpen(item.uri, item.video) }
             bindQuickActions(holder, item)
             holder.badge.visibility = if (item.video) View.VISIBLE else View.GONE
             holder.image.contentDescription = if (item.video) "Video thumbnail" else "Photo thumbnail"
             val cached = cache.get(key)
             holder.image.setImageBitmap(cached)
-            if (cached != null && !item.video && cached.width > 0) holder.cell.ratio = (cached.height.toFloat() / cached.width).coerceIn(0.125f, 8f)
-            if (cached == null) thumbnails.execute {
-                val bitmap = try {
-                    if (!item.video) decodePhoto(item.uri)
-                    else if (Build.VERSION.SDK_INT >= 29) context.contentResolver.loadThumbnail(item.uri, Size(480, (480 * item.ratio).toInt().coerceIn(60, 1200)), null)
-                    else @Suppress("DEPRECATION") MediaStore.Video.Thumbnails.getThumbnail(context.contentResolver, item.id, MediaStore.Video.Thumbnails.MINI_KIND, null)
-                } catch (_: Exception) { null }
-                if (bitmap != null && !closed) { cache.put(key, bitmap); holder.image.post { if (!closed && holder.key == key) { if (!item.video && bitmap.width > 0) holder.cell.ratio = (bitmap.height.toFloat() / bitmap.width).coerceIn(0.125f, 8f); holder.image.setImageBitmap(bitmap) } } }
+            if (cached != null) {
+                updateRatio(holder, item, cached)
+                return
+            }
+            val token = generation
+            thumbnails.execute {
+                val bitmap = if (item.video) {
+                    val size = if (item.ratio > 0f) Size(480, (480 * item.ratio).toInt().coerceIn(60, 1200)) else Size(480, 480)
+                    videoThumbnail(context, item.uri, size)
+                } else runCatching { decodePhoto(item.uri) }.getOrNull()
+                if (bitmap != null && !closed) {
+                    cache.put(key, bitmap)
+                    holder.image.post {
+                        if (!closed && token == generation && holder.key == key) {
+                            updateRatio(holder, item, bitmap)
+                            holder.image.setImageBitmap(bitmap)
+                        }
+                    }
+                }
             }
         }
+
+        private fun updateRatio(holder: Holder, item: Media, bitmap: Bitmap) {
+            if ((!item.video || item.ratio <= 0f) && bitmap.width > 0) {
+                holder.cell.ratio = (bitmap.height.toFloat() / bitmap.width).coerceIn(0.125f, 8f)
+            }
+        }
+
         override fun onViewRecycled(holder: Holder) { holder.key = null; holder.image.setImageDrawable(null) }
     }
 }
