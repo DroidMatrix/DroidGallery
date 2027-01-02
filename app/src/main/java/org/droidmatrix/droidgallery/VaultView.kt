@@ -30,8 +30,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
 
-class VaultView(private val activity: Activity, private val closeSecurity: () -> Unit) : ScrollView(activity) {
-    private enum class Page { SECURITY, LOCKED, SETUP, CHANGE, UNLOCKED }
+class VaultView(private val activity: Activity, private val closePatternEditor: () -> Unit) : ScrollView(activity) {
+    private enum class Page { LOCKED, SETUP, CHANGE, UNLOCKED }
     private enum class AutoLock(val label: String, val millis: Long) {
         IMMEDIATE("When I leave the app", 0), SHORT("After 30 seconds", 30_000), MINUTE("After 1 minute", 60_000)
     }
@@ -48,6 +48,8 @@ class VaultView(private val activity: Activity, private val closeSecurity: () ->
     private var firstPattern: ByteArray? = null
     private var authentication: CancellationSignal? = null
     private var unlocked = false
+    private var editingFromSettings = false
+    private var patternSetting: TextView? = null
     private var backgroundAt: Long? = null
     private val configured get() = preferences.contains("patternTag")
     private val autoLock get() = AutoLock.entries[preferences.getInt("autoLock", 0).coerceIn(0, AutoLock.entries.lastIndex)]
@@ -58,12 +60,41 @@ class VaultView(private val activity: Activity, private val closeSecurity: () ->
         render()
     }
 
-    fun showSecurity() {
-        cancelPrompt()
-        discardPattern()
-        page = Page.SECURITY
+    fun startPatternEditor() {
+        leave()
+        editingFromSettings = true
+        page = if (configured) Page.CHANGE else Page.SETUP
         render()
     }
+
+    fun settingsControls(openPatternEditor: () -> Unit): View = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(12), dp(8), dp(12), dp(12))
+        addView(label("Unlock method", 13f))
+        addView(label("Pattern + biometrics", 17f, true))
+
+        fun append(action: View) {
+            addView(action, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+
+        patternSetting = button(patternSettingTitle(), action = openPatternEditor)
+        append(checkNotNull(patternSetting))
+        val autoLockSetting = button("Auto-lock · ${autoLock.label}") {
+            AlertDialog.Builder(activity).setTitle("Auto-lock")
+                .setSingleChoiceItems(AutoLock.entries.map { it.label }.toTypedArray(), autoLock.ordinal) { dialog, index ->
+                    preferences.edit().putInt("autoLock", index).apply()
+                    dialog.dismiss()
+                    findViewWithTag<TextView>("auto-lock").text = "Auto-lock · ${autoLock.label}"
+                }.setNegativeButton("Cancel", null).show()
+        }.apply { tag = "auto-lock" }
+        append(autoLockSetting)
+        append(button("Lock now", primary = true) {
+            lock()
+            android.widget.Toast.makeText(activity, "Vault locked", android.widget.Toast.LENGTH_SHORT).show()
+        })
+    }
+
+    private fun patternSettingTitle() = if (configured) "Change pattern" else "Set up pattern"
 
     fun showVault() {
         page = if (unlocked) Page.UNLOCKED else Page.LOCKED
@@ -71,22 +102,19 @@ class VaultView(private val activity: Activity, private val closeSecurity: () ->
     }
 
     fun leave() {
+        editingFromSettings = false
         cancelPrompt()
         discardPattern()
         unlocked = false
-    }
-
-    fun backFromSecurity(): Boolean {
-        if (page == Page.SECURITY) return false
-        showSecurity()
-        return true
     }
 
     fun background() {
         backgroundAt = SystemClock.elapsedRealtime()
         cancelPrompt()
         discardPattern()
-        if (page == Page.SETUP || page == Page.CHANGE) page = Page.LOCKED
+        if (page == Page.SETUP || page == Page.CHANGE) {
+            page = if (!editingFromSettings) Page.LOCKED else if (configured) Page.CHANGE else Page.SETUP
+        }
         if (autoLock == AutoLock.IMMEDIATE) lock()
     }
 
@@ -145,38 +173,6 @@ class VaultView(private val activity: Activity, private val closeSecurity: () ->
     private fun render(message: String? = null) {
         content.removeAllViews()
         when (page) {
-            Page.SECURITY -> {
-                add(label("‹  Vault security", 24f, true).apply {
-                    minimumHeight = dp(48)
-                    gravity = Gravity.CENTER_VERTICAL
-                    contentDescription = "Back from Vault security"
-                    setOnClickListener { closeSecurity() }
-                }, 14)
-                add(LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = rounded(card)
-                    setPadding(dp(16), dp(16), dp(16), dp(16))
-                    addView(label("Unlock method", 13f))
-                    addView(label("Pattern + biometrics", 20f, true))
-                    addView(label("1. Draw your Vault pattern\n2. Verify with Android biometrics", 14f).apply {
-                        setPadding(0, dp(10), 0, 0)
-                        setLineSpacing(dp(5).toFloat(), 1f)
-                    })
-                }, 12)
-                add(button(if (configured) "Change pattern" else "Set up pattern") {
-                    page = if (configured) Page.CHANGE else Page.SETUP
-                    render()
-                })
-                add(button("Auto-lock · ${autoLock.label}") {
-                    AlertDialog.Builder(activity).setTitle("Auto-lock")
-                        .setSingleChoiceItems(AutoLock.entries.map { it.label }.toTypedArray(), autoLock.ordinal) { dialog, index ->
-                            preferences.edit().putInt("autoLock", index).apply()
-                            dialog.dismiss()
-                            render()
-                        }.setNegativeButton("Cancel", null).show()
-                })
-                add(button("Lock now", primary = true) { lock(); render("Vault locked") })
-            }
             Page.UNLOCKED -> {
                 add(label("Vault unlocked", 24f, true))
                 add(label("No items in Vault", 16f))
@@ -225,7 +221,7 @@ class VaultView(private val activity: Activity, private val closeSecurity: () ->
         add(label(hint, 15f, true))
         add(PatternPad(activity, tint, ::onPattern).apply { background = rounded(Color.WHITE) })
         add(label("Android biometrics comes next", 14f))
-        if (page == Page.SETUP || page == Page.CHANGE) add(button("Cancel", action = ::showSecurity))
+        if (editingFromSettings) add(button("Cancel", action = closePatternEditor))
     }
 
     private fun onPattern(pattern: ByteArray) {
@@ -253,9 +249,14 @@ class VaultView(private val activity: Activity, private val closeSecurity: () ->
                 verifyBiometric {
                     if (preferences.edit().putString("patternTag", Base64.encodeToString(tag, Base64.NO_WRAP))
                             .remove("failures").remove("retryAfter").commit()) {
-                        unlocked = true
-                        page = Page.UNLOCKED
-                        render()
+                        patternSetting?.text = patternSettingTitle()
+                        if (editingFromSettings) {
+                            closePatternEditor()
+                        } else {
+                            unlocked = true
+                            page = Page.UNLOCKED
+                            render()
+                        }
                     } else render("Couldn’t save the Vault pattern.")
                 }
                 return

@@ -53,7 +53,7 @@ class MainActivity : Activity() {
     private var currentTab = 0
     private lateinit var settingsView: GallerySettingsView
     private lateinit var vault: VaultView
-    private var vaultSecurityOpen = false
+    private var vaultPatternEditorOpen = false
     private var trashView: TrashView? = null
     private var trashOpen = false
     private var pendingTrashMove: Uri? = null
@@ -129,12 +129,14 @@ class MainActivity : Activity() {
         root.addView(boardsView, FrameLayout.LayoutParams(-1, -1))
         vault = VaultView(this) { showTab(3) }
         root.addView(vault, FrameLayout.LayoutParams(-1, -1))
-        settingsView = GallerySettingsView(this, ::manageMediaAccess, ::connectBoardsFolder, ::manageInstallAccess, ::manageMediaOperations, ::openTrash) {
-            vaultSecurityOpen = true
+        val vaultControls = vault.settingsControls {
+            vaultPatternEditorOpen = true
             settingsView.visibility = View.GONE
             vault.visibility = View.VISIBLE
-            vault.showSecurity()
+            vault.startPatternEditor()
         }
+        settingsView = GallerySettingsView(this, ::manageMediaAccess, ::connectBoardsFolder,
+            ::manageInstallAccess, ::manageMediaOperations, ::openTrash, vaultControls)
         if (Build.VERSION.SDK_INT >= 30) {
             trashView = TrashView(this, ::closeTrash, ::handleTrashSelection).also {
                 root.addView(it, FrameLayout.LayoutParams(-1, -1))
@@ -219,8 +221,8 @@ class MainActivity : Activity() {
 
     private fun showTab(index: Int, selectBar: Boolean = true) {
         if (index != 0 && selection != null) endSelection()
-        if (index != currentTab || vaultSecurityOpen) vault.leave()
-        vaultSecurityOpen = false
+        if (index != currentTab || vaultPatternEditorOpen) vault.leave()
+        vaultPatternEditorOpen = false
         currentTab = index
         if (selectBar) bar.select(index, false)
         updateHomeVisibility()
@@ -556,8 +558,8 @@ class MainActivity : Activity() {
     }
     @Deprecated("Back button support")
     override fun onBackPressed() {
-        if (vaultSecurityOpen) {
-            if (!vault.backFromSecurity()) showTab(3)
+        if (vaultPatternEditorOpen) {
+            showTab(3)
             return
         }
         if (quickActions != null) quickActions?.finish(null) else if (boardPicker != null) boardPicker?.back() else if (viewer != null) closeViewer() else if (selection != null) endSelection() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else if (currentTab != 0 || !gallery.navigateUp()) super.onBackPressed()

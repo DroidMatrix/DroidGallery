@@ -21,7 +21,7 @@ class GallerySettingsView(
     manageInstalls: () -> Unit,
     manageMediaOperations: () -> Unit,
     openTrash: () -> Unit,
-    openVaultSecurity: () -> Unit
+    vaultControls: View
 ) : ScrollView(context) {
     private val ink = 0xff181819.toInt()
     private val muted = 0xff514c48.toInt()
@@ -41,6 +41,7 @@ class GallerySettingsView(
     private val mediaOperations = if (android.os.Build.VERSION.SDK_INT >= 31) {
         permissionRow(R.drawable.ic_settings, "Media management", manageMediaOperations)
     } else null
+    private val vaultSecurity = card("Vault security").apply { addView(vaultControls) }
     private val updates = card("App updates")
     val updateStatus = label(false).apply {
         visibility = View.GONE
@@ -83,13 +84,6 @@ class GallerySettingsView(
             setMargins(dp(14), dp(12), dp(14), dp(14))
         })
         if (android.os.Build.VERSION.SDK_INT >= 30) content.addView(trashRow)
-        val security = row(R.drawable.ic_archive, "Vault security").first.apply {
-            minimumHeight = dp(52)
-            background = surface(0xfff0ebe7.toInt(), 18)
-            addView(label(true).apply { text = "›" })
-            setOnClickListener { openVaultSecurity() }
-        }
-        content.addView(security, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
     }
 
