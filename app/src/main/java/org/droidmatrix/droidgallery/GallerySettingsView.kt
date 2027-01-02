@@ -19,6 +19,7 @@ class GallerySettingsView(
     manageMedia: () -> Unit,
     connectBoards: () -> Unit,
     manageInstalls: () -> Unit,
+    manageMediaOperations: () -> Unit,
     openTrash: () -> Unit
 ) : ScrollView(context) {
     private val ink = 0xff181819.toInt()
@@ -36,6 +37,9 @@ class GallerySettingsView(
     private val media = permissionRow(R.drawable.ic_image, "Photos and videos", manageMedia)
     private val storage = permissionRow(R.drawable.ic_folder, "Board storage", connectBoards)
     private val installs = permissionRow(R.drawable.ic_download, "Install updates", manageInstalls)
+    private val mediaOperations = if (android.os.Build.VERSION.SDK_INT >= 31) {
+        permissionRow(R.drawable.ic_settings, "Media management", manageMediaOperations)
+    } else null
     private val updates = card("App updates")
     val updateStatus = label(false).apply {
         visibility = View.GONE
@@ -64,7 +68,6 @@ class GallerySettingsView(
     }
 
     init {
-        clipToPadding = false
         setPadding(dp(14), dp(14), dp(14), dp(88))
         addView(content, LayoutParams(-1, -2))
 
@@ -89,6 +92,16 @@ class GallerySettingsView(
         styleButton(storage.action, !connected)
         installs.detail.text = if (canInstall) "Allowed from DroidGallery" else "Allow APK updates"
         installs.action.text = if (canInstall) "Manage" else "Allow"
+    }
+
+    fun showMediaManagement(allowed: Boolean, boardMoves: Boolean) {
+        val item = mediaOperations ?: return
+        item.detail.text = when {
+            boardMoves -> "DroidGallery confirms moves and deletes"
+            allowed -> "Enabled for Trash"
+            else -> "Optional"
+        }
+        item.action.text = if (allowed) "Manage" else "Enable"
     }
 
     private fun card(title: String) = LinearLayout(context).apply {

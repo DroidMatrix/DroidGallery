@@ -8,6 +8,8 @@ Home shows accessible photos and videos from Android MediaStore, newest first, w
 
 The update button downloads an APK and opens Android's installer for your confirmation. Android may ask you to allow installs from DroidGallery. Release assets are checked for the app package, newer version and matching signing certificate.
 
+On Android 12 and later, **Settings → Permissions → Media management** lets you opt into DroidGallery confirmations for Trash, restore, and permanent deletion. Board moves can use the same confirmation if you also grant Android’s separate photo location permission. DroidGallery does not read photo locations. You can revoke access from Android settings.
+
 ## Build
 
 Requires JDK 17 and Android SDK 35. Run `./gradlew assembleDebug` for a local debug APK. Release builds require the maintainer's signing properties, specified via `DROIDGALLERY_SIGNING_PROPERTIES` or the local signing configuration.
