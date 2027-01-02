@@ -44,6 +44,8 @@ class MainActivity : Activity() {
     private var trashView: TrashView? = null
     private var trashOpen = false
     private var viewer: PhotoViewer? = null
+    private var boardPicker: BoardPickerView? = null
+    private var lightStatusBeforePicker = false
     private lateinit var bar: BottomBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -98,7 +100,8 @@ class MainActivity : Activity() {
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            val imeBottom = if (boardPicker != null) insets.getInsets(WindowInsetsCompat.Type.ime()).bottom else 0
+            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, imeBottom))
             insets
         }
         ViewCompat.requestApplyInsets(root)
@@ -230,7 +233,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun closeBoardPicker() {
+        val picker = boardPicker ?: return
+        viewer?.visibility = View.VISIBLE
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            .isAppearanceLightStatusBars = lightStatusBeforePicker
+        picker.close()
+        val host = picker.parent as? FrameLayout
+        host?.removeView(picker)
+        boardPicker = null
+        host?.let(ViewCompat::requestApplyInsets)
+    }
+
     private fun closeViewer() {
+        closeBoardPicker()
         (viewer?.parent as? FrameLayout)?.removeView(viewer)
         viewer = null
         if (::bar.isInitialized) bar.visibility = View.VISIBLE
@@ -238,7 +254,7 @@ class MainActivity : Activity() {
     }
     @Deprecated("Back button support")
     override fun onBackPressed() {
-        if (viewer != null) closeViewer() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
+        if (boardPicker != null) boardPicker?.back() else if (viewer != null) closeViewer() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -307,31 +323,29 @@ class MainActivity : Activity() {
         }
         if (movingPhoto || pendingBoardMove != null) return
         if (!boardStore.hasAccess()) { requestBoardStorage(null); return }
-        val boards = try { boardStore.boards() } catch (_: Exception) {
-            boardMessage("Could not read the boards folder.")
-            return
+        val photoViewer = viewer ?: return
+        val host = photoViewer.parent as? FrameLayout ?: return
+        if (boardPicker != null) return
+        val picker = BoardPickerView(this, uri, boardStore, ::closeBoardPicker) { board, name ->
+            requestBoardMove(board, name, uri)
         }
-        if (boards.isEmpty()) {
-            FancyDialog.show(this, "No boards yet", "Create a board first from the Boards tab.", actions = listOf("OK" to { it.dismiss() }))
-            return
-        }
-        FancyDialog.show(this, "Move to board", actions = boards.map { board ->
-            board.name to { dialog: android.app.AlertDialog ->
-                dialog.dismiss()
-                FancyDialog.show(this, board.name, actions = listOf(
-                    "Move photo" to { confirm -> confirm.dismiss(); requestBoardMove(board, uri) },
-                    "Cancel" to { it.dismiss() }
-                ))
-            }
-        } + listOf("Cancel" to { dialog: android.app.AlertDialog -> dialog.dismiss() }))
+        boardPicker = picker
+        photoViewer.visibility = View.INVISIBLE
+        val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        lightStatusBeforePicker = bars.isAppearanceLightStatusBars
+        bars.isAppearanceLightStatusBars = true
+        picker.elevation = photoViewer.elevation + resources.displayMetrics.density
+        host.addView(picker, FrameLayout.LayoutParams(-1, -1))
+        picker.requestFocus()
+        ViewCompat.requestApplyInsets(host)
     }
 
-    private fun requestBoardMove(board: BoardsStore.Board, source: Uri) {
+    private fun requestBoardMove(board: Uri, name: String, source: Uri) {
         if (Build.VERSION.SDK_INT < 30 || pendingBoardMove != null || movingPhoto) return
         try {
             val media = if (source.authority == MediaStore.AUTHORITY) source
                 else MediaStore.getMediaUri(this, source) ?: error("Android could not find this photo.")
-            val path = boardStore.boardPath(board.id)
+            val path = boardStore.boardPath(board)
             val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH,
                 MediaStore.MediaColumns.VOLUME_NAME)
             val photo = checkNotNull(contentResolver.query(media, columns, null, null, null)).use { cursor ->
@@ -339,12 +353,12 @@ class MainActivity : Activity() {
                 val volume = cursor.getString(2)
                 check(volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) { "This photo is on a different storage volume." }
                 if (cursor.getString(1) == path) {
-                    boardMessage("This photo is already in ${board.name}.")
+                    boardMessage("This photo is already in $name.")
                     return
                 }
                 ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), cursor.getLong(0))
             }
-            val move = BoardMove(photo, board.id)
+            val move = BoardMove(photo, board)
             val request = MediaStore.createWriteRequest(contentResolver, listOf(photo))
             pendingBoardMove = move
             startIntentSenderForResult(request.intentSender, 202, null, 0, 0, 0)
@@ -397,7 +411,7 @@ class MainActivity : Activity() {
         gallery.visibility = if (currentTab == 0 && access) View.VISIBLE else View.GONE
         accessMessage.visibility = if (currentTab == 0 && !access) View.VISIBLE else View.GONE
     }
-    override fun onDestroy() { if (::gallery.isInitialized) gallery.close(); if (::boardsView.isInitialized) boardsView.close(); if (Build.VERSION.SDK_INT >= 30) trashView?.close(); super.onDestroy() }
+    override fun onDestroy() { closeBoardPicker(); if (::gallery.isInitialized) gallery.close(); if (::boardsView.isInitialized) boardsView.close(); if (Build.VERSION.SDK_INT >= 30) trashView?.close(); super.onDestroy() }
 
     private fun checkForUpdates() {
         button.isEnabled = false
