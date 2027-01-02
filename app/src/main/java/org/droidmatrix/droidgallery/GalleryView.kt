@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -398,6 +399,36 @@ class GalleryView(
         }
     }
 
+    private fun boardRatio(member: BoardsStore.Member): Float {
+        return runCatching {
+            val dimensions = if (member.video) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, member.uri)
+                    val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    if (rotation == 90 || rotation == 270) height to width else width to height
+                } finally {
+                    retriever.release()
+                }
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(member.uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                val orientation = context.contentResolver.openInputStream(member.uri)?.use {
+                    ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                }
+                if (orientation in listOf(ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_ROTATE_270,
+                        ExifInterface.ORIENTATION_TRANSPOSE, ExifInterface.ORIENTATION_TRANSVERSE)) {
+                    bounds.outHeight to bounds.outWidth
+                } else bounds.outWidth to bounds.outHeight
+            }
+            if (dimensions.first > 0 && dimensions.second > 0)
+                (dimensions.second.toFloat() / dimensions.first).coerceIn(0.125f, 8f)
+            else 1f
+        }.getOrDefault(1f)
+    }
+
     fun showBoard(id: Uri, members: () -> List<BoardsStore.Member>) {
         if (closed) return
         val changed = boardSource != id
@@ -410,7 +441,7 @@ class GalleryView(
             empty.visibility = View.VISIBLE
         }
         worker.execute {
-            val result = runCatching { members().map { Media(it.uri, it.video, 0f) } }
+            val result = runCatching { members().map { Media(it.uri, it.video, boardRatio(it)) } }
             post {
                 if (closed || token != generation) return@post
                 val items = result.getOrDefault(emptyList())
@@ -649,7 +680,7 @@ class GalleryView(
         }
 
         private fun updateRatio(holder: Holder, item: Media, bitmap: Bitmap) {
-            if ((!item.video || item.ratio <= 0f) && bitmap.width > 0) {
+            if (item.ratio <= 0f && bitmap.width > 0) {
                 holder.cell.ratio = (bitmap.height.toFloat() / bitmap.width).coerceIn(0.125f, 8f)
             }
         }
