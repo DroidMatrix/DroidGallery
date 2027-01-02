@@ -14,8 +14,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 class BottomBar(context: Context, private val onSelect: (Int) -> Unit) : LinearLayout(context) {
-    private val names = listOf("Home", "Boards", "Search", "Settings")
-    private val icons = listOf(R.drawable.ic_house, R.drawable.ic_panels_top_left, R.drawable.ic_search, R.drawable.ic_settings)
+    private val names = listOf("Home", "Boards", "Vault", "Settings")
+    private val icons = listOf(R.drawable.ic_house, R.drawable.ic_panels_top_left, R.drawable.ic_archive, R.drawable.ic_settings)
     private val items = mutableListOf<LinearLayout>()
     private val images = mutableListOf<ImageView>()
     private val labels = mutableListOf<TextView>()

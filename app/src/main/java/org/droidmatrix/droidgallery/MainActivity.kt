@@ -29,6 +29,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var button: Button
     private lateinit var gallery: GalleryView
+    private lateinit var boardStore: BoardsStore
+    private lateinit var boardsView: BoardsView
     private lateinit var accessMessage: TextView
     private var currentTab = 0
     private var requestedMedia = false
@@ -39,18 +41,20 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
         val root = FrameLayout(this)
-        gallery = GalleryView(this) { uri, video ->
+        boardStore = BoardsStore(this)
+        fun openMedia(uri: Uri, video: Boolean, fromBoard: Boolean) {
             if (video) {
                 try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                 catch (_: android.content.ActivityNotFoundException) { android.widget.Toast.makeText(this, "No video player available", android.widget.Toast.LENGTH_SHORT).show() }
             } else {
-                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(it) }, { current, direction -> gallery.adjacentPhoto(current, direction) }) { closeViewer() }
+                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(it) }, { current, direction -> if (fromBoard) boardsView.adjacent(current, direction) else gallery.adjacentPhoto(current, direction) }, { selected -> addPhotoToBoard(selected) }) { closeViewer() }
                 viewer = photoViewer
                 bar.visibility = View.GONE
                 photoViewer.elevation = dp(12).toFloat()
                 root.addView(photoViewer, FrameLayout.LayoutParams(-1, -1))
             }
         }
+        gallery = GalleryView(this) { uri, video -> openMedia(uri, video, false) }
         root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         accessMessage = TextView(this).apply {
             text = "Allow photo access to see your gallery. Tap to open app settings."
@@ -58,6 +62,8 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
         }
         root.addView(accessMessage, FrameLayout.LayoutParams(-1, -1))
+        boardsView = BoardsView(this, boardStore, { gallery.decodePhoto(it) }) { uri -> openMedia(uri, false, true) }
+        root.addView(boardsView, FrameLayout.LayoutParams(-1, -1))
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(16), dp(16), dp(16), dp(88)) }
         val greeting = TextView(this).apply { text = "Hello World"; textSize = 28f; gravity = Gravity.CENTER }
         status = TextView(this).apply { text = "Alpha • ${BuildConfig.VERSION_NAME}"; gravity = Gravity.CENTER }
@@ -69,9 +75,11 @@ class MainActivity : Activity() {
         bar = BottomBar(this) { index ->
             currentTab = index
             updateHomeVisibility()
-            layout.visibility = if (index == 0) View.GONE else View.VISIBLE
+            boardsView.visibility = if (index == 1) View.VISIBLE else View.GONE
+            if (index == 1) boardsView.refresh()
+            layout.visibility = if (index == 0 || index == 1) View.GONE else View.VISIBLE
             greeting.visibility = if (index == 3 || index == 0) View.GONE else View.VISIBLE
-            greeting.text = if (index == 1) "Boards coming soon" else "Search coming soon"
+            greeting.text = "Vault coming soon"
             status.visibility = if (index == 3) View.VISIBLE else View.GONE
             button.visibility = if (index == 3) View.VISIBLE else View.GONE
         }
@@ -79,6 +87,7 @@ class MainActivity : Activity() {
         status.visibility = View.GONE
         button.visibility = View.GONE
         layout.visibility = View.GONE
+        boardsView.visibility = View.GONE
         updateHomeVisibility()
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -107,10 +116,25 @@ class MainActivity : Activity() {
         (viewer?.parent as? FrameLayout)?.removeView(viewer)
         viewer = null
         if (::bar.isInitialized) bar.visibility = View.VISIBLE
+        if (::boardsView.isInitialized && currentTab == 1) boardsView.refresh()
     }
     @Deprecated("Back button support")
     override fun onBackPressed() {
-        if (viewer != null) closeViewer() else super.onBackPressed()
+        if (viewer != null) closeViewer() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
+    }
+
+    private fun addPhotoToBoard(uri: Uri) {
+        val boards = boardStore.boards()
+        if (boards.isEmpty()) {
+            android.app.AlertDialog.Builder(this).setMessage("Create a board first from the Boards tab.").setPositiveButton("OK", null).show()
+            return
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Add to board").setItems(boards.map { it.name }.toTypedArray()) { _, index ->
+            try {
+                val added = boardStore.add(boards[index].id, uri)
+                android.widget.Toast.makeText(this, if (added) "Added to ${boards[index].name}" else "Already in ${boards[index].name}", android.widget.Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) { android.widget.Toast.makeText(this, "Could not add photo to board", android.widget.Toast.LENGTH_SHORT).show() }
+        }.setNegativeButton("Cancel", null).show()
     }
 
     private fun hasMediaAccess(): Boolean {
@@ -135,7 +159,7 @@ class MainActivity : Activity() {
         gallery.visibility = if (currentTab == 0 && access) View.VISIBLE else View.GONE
         accessMessage.visibility = if (currentTab == 0 && !access) View.VISIBLE else View.GONE
     }
-    override fun onDestroy() { if (::gallery.isInitialized) gallery.close(); super.onDestroy() }
+    override fun onDestroy() { if (::gallery.isInitialized) gallery.close(); if (::boardsView.isInitialized) boardsView.close(); if (::boardStore.isInitialized) boardStore.close(); super.onDestroy() }
 
     private fun checkForUpdates() {
         button.isEnabled = false

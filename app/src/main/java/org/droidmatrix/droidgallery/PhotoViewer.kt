@@ -26,7 +26,7 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 
-class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> Bitmap?, private val neighbor: (Uri, Int) -> Uri?, private val close: () -> Unit) : FrameLayout(context) {
+class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> Bitmap?, private val neighbor: (Uri, Int) -> Uri?, private val addToBoard: (Uri) -> Unit, private val close: () -> Unit) : FrameLayout(context) {
     private var uri = initialUri
     private val backdrop = ColorDrawable(Color.BLACK)
     private val photo = ImageView(context).apply { scaleType = ImageView.ScaleType.MATRIX; contentDescription = "Photo" }
@@ -81,7 +81,7 @@ class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> 
             val send = Intent(Intent.ACTION_SEND).setType(context.contentResolver.getType(uri) ?: "image/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             context.startActivity(Intent.createChooser(send, "Share photo"))
         }
-        action("Board", R.drawable.ic_bookmark, false) { Toast.makeText(context, "Boards are coming soon", Toast.LENGTH_SHORT).show() }
+        action("Board", R.drawable.ic_bookmark) { addToBoard(uri) }
         action("Details", R.drawable.ic_info) { showDetails() }
         action("Delete", R.drawable.ic_trash, false) { Toast.makeText(context, "Delete is coming soon", Toast.LENGTH_SHORT).show() }
         addView(bottom, LayoutParams(-1, dp(68), Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(12)) })
