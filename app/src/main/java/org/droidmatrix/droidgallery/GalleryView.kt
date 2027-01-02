@@ -48,8 +48,10 @@ class GalleryView(
     private val pageSize = 80
     @Volatile private var closed = false
     private var boardSource: Uri? = null
+    private fun newLayout() = StaggeredGridLayoutManager(2, StaggeredGridLayoutManager.VERTICAL)
+
     init {
-        grid.layoutManager = StaggeredGridLayoutManager(2, StaggeredGridLayoutManager.VERTICAL)
+        grid.layoutManager = newLayout()
         grid.adapter = adapter
         grid.clipToPadding = false
         val p = (4 * resources.displayMetrics.density).toInt()
@@ -89,7 +91,6 @@ class GalleryView(
         if (changed) {
             media.clear()
             adapter.notifyDataSetChanged()
-            grid.scrollToPosition(0)
             empty.text = "Loading board…"
             empty.visibility = View.VISIBLE
         }
@@ -97,9 +98,15 @@ class GalleryView(
             val result = runCatching { members().map { Media(it.uri, it.video, 0f) } }
             post {
                 if (closed || token != generation) return@post
-                media.clear()
-                media.addAll(result.getOrDefault(emptyList()))
-                adapter.notifyDataSetChanged()
+                val items = result.getOrDefault(emptyList())
+                if (changed || media != items) {
+                    // A layout manager remembers the old scroll anchor and column assignments,
+                    // even when its adapter was briefly empty while switching boards.
+                    grid.layoutManager = newLayout()
+                    media.clear()
+                    media.addAll(items)
+                    adapter.notifyDataSetChanged()
+                }
                 empty.text = if (result.isFailure) "Could not read this board." else
                     "No items yet. Hold a photo or video on Home to move it here."
                 empty.visibility = if (media.isEmpty()) View.VISIBLE else View.GONE
