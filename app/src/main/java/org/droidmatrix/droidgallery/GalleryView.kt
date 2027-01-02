@@ -1,5 +1,6 @@
 package org.droidmatrix.droidgallery
 
+import android.animation.ValueAnimator
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
@@ -31,6 +32,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.core.view.OneShotPreDrawListener
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -59,6 +61,7 @@ class GalleryView(
     private var restoredAnchors = emptyList<ScrollAnchor>()
     private var selectedTrash = emptySet<Uri>()
     private val worker = Executors.newSingleThreadExecutor()
+    private var thumbnailOwner: GalleryView? = null
     private val thumbnails = Executors.newFixedThreadPool(2)
     private val cache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
@@ -75,6 +78,12 @@ class GalleryView(
     private var swipeY = 0f
     private var swipeStart = 0L
     private var swiping = false
+    private var settling = false
+    private var ignoreTouch = false
+    private var swipeAnimator: ValueAnimator? = null
+    private var indicatorAnimator: ValueAnimator? = null
+    private val dateEasing = android.view.animation.PathInterpolator(.2f, 0f, 0f, 1f)
+    private var indicatorPosition = 0f
     private var swipePreview: GalleryView? = null
     private var previewMode: Mode? = null
     private var anchor: Row.Tile? = null
@@ -132,6 +141,8 @@ class GalleryView(
 
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (!homeTimeline) return super.dispatchTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) ignoreTouch = settling
+            if (ignoreTouch || settling) return true
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 pinchActive = false
                 swiping = false
@@ -164,42 +175,17 @@ class GalleryView(
                         clearSwipePreview()
                     }
                     val progress = if (allowed) (delta / width.coerceAtLeast(1)).coerceIn(-1f, 1f) else 0f
-                    val indicatorPosition = mode.ordinal - progress
-                    moveIndicator(indicatorPosition, false)
-                    updateModeText(indicatorPosition)
+                    moveIndicator(mode.ordinal - progress, false)
                 }
-                if (event.actionMasked == MotionEvent.ACTION_UP) {
-                    val delta = event.rawX - swipeX
-                    if (kotlin.math.abs(delta) > dp(60)) {
-                        val next = (mode.ordinal + if (delta < 0) 1 else -1).coerceIn(0, Mode.entries.lastIndex)
-                        if (next != mode.ordinal) {
-                            val direction = if (delta < 0) -1f else 1f
-                            val preview = swipePreview
-                            preview?.animate()?.translationX(0f)?.setDuration(180)?.start()
-                            animate().translationX(direction * width).setDuration(180).withEndAction {
-                                changeMode(Mode.entries[next])
-                                translationX = 0f
-                                post { clearSwipePreview() }
-                            }.start()
-                        } else {
-                            swipePreview?.animate()?.translationX(if (delta < 0) width.toFloat() else -width.toFloat())?.setDuration(180)?.withEndAction { clearSwipePreview() }?.start()
-                            animate().translationX(0f).setDuration(180).start()
-                            moveIndicator(mode.ordinal.toFloat(), true)
-                            updateModeText(mode.ordinal.toFloat())
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_UP -> {
+                        val delta = event.rawX - swipeX
+                        val target = previewMode?.takeIf {
+                            kotlin.math.abs(delta) > dp(60) && (it.ordinal > mode.ordinal) == (delta < 0)
                         }
-                    } else {
-                        swipePreview?.animate()?.translationX(if (delta < 0) width.toFloat() else -width.toFloat())?.setDuration(180)?.withEndAction { clearSwipePreview() }?.start()
-                        animate().translationX(0f).setDuration(180).start()
-                        moveIndicator(mode.ordinal.toFloat(), true)
-                        updateModeText(mode.ordinal.toFloat())
+                        settleSwipe(target)
                     }
-                    swiping = false
-                } else if (event.actionMasked == MotionEvent.ACTION_CANCEL || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
-                    clearSwipePreview()
-                    animate().translationX(0f).setDuration(180).start()
-                    moveIndicator(mode.ordinal.toFloat(), true)
-                    updateModeText(mode.ordinal.toFloat())
-                    swiping = false
+                    MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> settleSwipe(null)
                 }
                 return true
             }
@@ -222,11 +208,56 @@ class GalleryView(
             return if (pinchActive) true else super.dispatchTouchEvent(event)
         }
     }
+    private fun settleSwipe(target: Mode?) {
+        swiping = false
+        settling = true
+        val start = grid.translationX
+        val preview = swipePreview
+        val previewStart = preview?.translationX ?: 0f
+        val distance = grid.width.toFloat()
+        val direction = if (previewStart >= start) -1 else 1
+        val end = if (target == null) 0f else direction * distance
+        val previewEnd = if (target == null) -direction * distance else 0f
+        val pillStart = indicatorPosition
+        val pillEnd = (target ?: mode).ordinal.toFloat()
+        swipeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = (120 + 130 * kotlin.math.abs(end - start) / distance.coerceAtLeast(1f)).toLong()
+            interpolator = dateEasing
+            addUpdateListener { animator ->
+                val fraction = animator.animatedValue as Float
+                grid.translationX = start + (end - start) * fraction
+                preview?.translationX = previewStart + (previewEnd - previewStart) * fraction
+                moveIndicator(pillStart + (pillEnd - pillStart) * fraction, false)
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (closed) return
+                    if (target == null) {
+                        clearSwipePreview()
+                        settling = false
+                    } else {
+                        changeMode(target, fromSwipe = true)
+                        OneShotPreDrawListener.add(grid) {
+                            grid.translationX = 0f
+                            clearSwipePreview()
+                            settling = false
+                        }
+                    }
+                }
+            })
+            start()
+        }
+    }
+
     private fun ensureSwipePreview(target: Mode) {
         if (previewMode == target) return
         clearSwipePreview()
         val parent = grid.parent as? FrameLayout ?: return
         val preview = GalleryView(context, { _, _ -> }, homeTimeline = true)
+        preview.thumbnailOwner = this
+        preview.homeSelection = homeSelection
+        preview.updateHomePadding()
+        preview.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         preview.mode = target
         preview.columns = columns
         (preview.grid.layoutManager as StaggeredGridLayoutManager).spanCount = columns
@@ -360,24 +391,43 @@ class GalleryView(
         }
         indicator.y = dp(3).toFloat()
         val target = dp(3) + width * position.coerceIn(0f, Mode.entries.lastIndex.toFloat())
-        indicator.animate().cancel()
-        if (animate) indicator.animate().x(target).setDuration(220).start() else indicator.x = target
+        indicatorAnimator?.cancel()
+        if (animate && kotlin.math.abs(indicatorPosition - position) > .001f) {
+            indicatorAnimator = ValueAnimator.ofFloat(indicatorPosition, position).apply {
+                duration = 235
+                interpolator = dateEasing
+                addUpdateListener {
+                    val value = it.animatedValue as Float
+                    indicatorPosition = value
+                    indicator.x = dp(3) + width * value
+                    updateModeText(value)
+                }
+                start()
+            }
+        } else {
+            indicatorPosition = position
+            indicator.x = target
+            updateModeText(position)
+        }
     }
 
     private fun updateModeText(position: Float) {
         val active = kotlin.math.round(position).toInt().coerceIn(0, Mode.entries.lastIndex)
         modeButtons.forEachIndexed { index, tab ->
-            tab.setTextColor(if (index == active && homeSelection == null) 0xff181819.toInt() else Color.WHITE)
+            val color = if (index == active && homeSelection == null) 0xff181819.toInt() else Color.WHITE
+            if (tab.currentTextColor != color) tab.setTextColor(color)
         }
     }
 
-    private fun changeMode(next: Mode, period: LocalDate? = null) {
-        if (next == mode && period == scope) return
+    private fun changeMode(next: Mode, period: LocalDate? = null, fromSwipe: Boolean = false) {
+        if ((next == mode && period == scope) || (settling && !fromSwipe)) return
         mode = next
         scope = period
         updatePicker()
+        val manager = grid.layoutManager as StaggeredGridLayoutManager
+        manager.invalidateSpanAssignments()
         rebuildRows()
-        grid.layoutManager = newLayout()
+        manager.scrollToPositionWithOffset(0, 0)
     }
 
     fun navigateUp(): Boolean {
@@ -392,8 +442,6 @@ class GalleryView(
         modeButtons.forEachIndexed { index, tab ->
             val active = Mode.entries[index] == mode
             tab.isSelected = active
-            tab.setTextColor(if (active && homeSelection == null) 0xff181819.toInt() else Color.WHITE)
-            tab.background = null
         }
         moveIndicator(mode.ordinal.toFloat(), true)
         val period = scope
@@ -717,7 +765,16 @@ class GalleryView(
         }
         return if (matrix.isIdentity) bitmap else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
-    fun close() { clearSwipePreview(); closed = true; generation++; worker.shutdownNow(); thumbnails.shutdownNow(); cache.evictAll() }
+    fun close() {
+        closed = true
+        swipeAnimator?.cancel()
+        indicatorAnimator?.cancel()
+        clearSwipePreview()
+        generation++
+        worker.shutdownNow()
+        thumbnails.shutdownNow()
+        cache.evictAll()
+    }
     private class MediaCell(context: Context) : FrameLayout(context) {
         var ratio: Float = 1f
             set(value) { if (field != value) { field = value; requestLayout() } }
@@ -877,19 +934,21 @@ class GalleryView(
             }
             holder.check.visibility = if (selected || selecting) View.VISIBLE else View.GONE
             holder.image.contentDescription = if (trash != null) null else if (item.video) "Video thumbnail" else "Photo thumbnail"
-            val cached = cache.get(key)
+            val owner = thumbnailOwner ?: this@GalleryView
+            val cached = owner.cache.get(key)
             holder.image.setImageBitmap(cached)
             if (cached != null) {
                 updateRatio(holder, item, cached)
                 return
             }
-            thumbnails.execute {
+            owner.thumbnails.execute {
+                if (closed) return@execute
                 val bitmap = if (item.video) {
                     val size = if (item.ratio > 0f) Size(480, (480 * item.ratio).toInt().coerceIn(60, 1200)) else Size(480, 480)
                     videoThumbnail(context, item.uri, size)
                 } else runCatching { decodePhoto(item.uri) }.getOrNull()
-                if (bitmap != null && !closed) {
-                    cache.put(key, bitmap)
+                if (bitmap != null && !owner.closed) {
+                    owner.cache.put(key, bitmap)
                     holder.image.post {
                         if (!closed && holder.key == key) {
                             updateRatio(holder, item, bitmap)
