@@ -47,7 +47,9 @@ class MainActivity : Activity() {
     private lateinit var vault: TextView
     private var trashView: TrashView? = null
     private var trashOpen = false
-    private var viewer: PhotoViewer? = null
+    private var viewer: FrameLayout? = null
+    private var videoLightStatus = false
+    private var videoLightNavigation = false
     private lateinit var root: FrameLayout
     private var quickActions: PhotoQuickActions? = null
     private var boardPicker: BoardPickerView? = null
@@ -72,17 +74,24 @@ class MainActivity : Activity() {
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
         root = FrameLayout(this)
         boardStore = BoardsStore(this)
-        fun openMedia(uri: Uri, video: Boolean, fromBoard: Boolean) {
-            if (video) {
-                try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
-                catch (_: android.content.ActivityNotFoundException) { android.widget.Toast.makeText(this, "No video player available", android.widget.Toast.LENGTH_SHORT).show() }
+        fun openMedia(uri: Uri, video: Boolean, fromBoard: Boolean, position: Int = 0, autoplay: Boolean = true) {
+            val mediaViewer = if (video) {
+                val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                videoLightStatus = bars.isAppearanceLightStatusBars
+                videoLightNavigation = bars.isAppearanceLightNavigationBars
+                bars.isAppearanceLightStatusBars = false
+                bars.isAppearanceLightNavigationBars = false
+                VideoViewer(this, uri, position, autoplay, ::addPhotoToBoard, ::movePhotoToTrash, ::setVideoFullScreen, ::closeViewer)
             } else {
-                val photoViewer = PhotoViewer(this, uri, { gallery.decodePhoto(it) }, { current, direction -> if (fromBoard) boardsView.adjacent(current, direction) else gallery.adjacentPhoto(current, direction) }, { selected -> addPhotoToBoard(selected) }, ::movePhotoToTrash) { closeViewer() }
-                viewer = photoViewer
-                bar.visibility = View.GONE
-                photoViewer.elevation = dp(12).toFloat()
-                root.addView(photoViewer, FrameLayout.LayoutParams(-1, -1))
+                PhotoViewer(this, uri, { gallery.decodePhoto(it) },
+                    { current, direction -> if (fromBoard) boardsView.adjacent(current, direction) else gallery.adjacentPhoto(current, direction) },
+                    ::addPhotoToBoard, ::movePhotoToTrash, ::closeViewer)
             }
+            viewer = mediaViewer
+            ViewCompat.requestApplyInsets(root)
+            bar.visibility = View.GONE
+            mediaViewer.elevation = dp(12).toFloat()
+            root.addView(mediaViewer, FrameLayout.LayoutParams(-1, -1))
         }
         gallery = GalleryView(this, { uri, video -> openMedia(uri, video, false) }) { uri, image, x, y ->
             if (quickActions != null) null else PhotoQuickActions.show(root, image, x, y) { action ->
@@ -123,11 +132,31 @@ class MainActivity : Activity() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val imeBottom = if (boardPicker != null) insets.getInsets(WindowInsetsCompat.Type.ime()).bottom else 0
+            val activeVideo = viewer is VideoViewer && boardPicker == null
             view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, imeBottom))
+            if (activeVideo) root.setBackgroundColor(android.graphics.Color.BLACK) else root.background = null
             insets
         }
         ViewCompat.requestApplyInsets(root)
         button.setOnClickListener { pendingApk?.let { install(it) } ?: checkForUpdates() }
+        savedInstanceState?.getString("videoUri")?.let {
+            openMedia(Uri.parse(it), true, false, savedInstanceState.getInt("videoPosition"), autoplay = false)
+        }
+    }
+
+    override fun onPause() {
+        (viewer as? VideoViewer)?.pausePlayback()
+        super.onPause()
+    }
+
+    private fun setVideoFullScreen(enabled: Boolean) {
+        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        if (enabled) {
+            controller.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     override fun onResume() {
@@ -400,8 +429,15 @@ class MainActivity : Activity() {
 
     private fun closeViewer() {
         closeBoardPicker()
+        val wasVideo = viewer is VideoViewer
         (viewer?.parent as? FrameLayout)?.removeView(viewer)
         viewer = null
+        if (wasVideo) {
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = videoLightStatus
+            controller.isAppearanceLightNavigationBars = videoLightNavigation
+            ViewCompat.requestApplyInsets(root)
+        }
         if (::bar.isInitialized) bar.visibility = View.VISIBLE
         if (::boardsView.isInitialized && currentTab == 1) boardsView.refresh()
     }
@@ -419,6 +455,10 @@ class MainActivity : Activity() {
         outState.putString("setupMovePhoto", setupBoardMove?.photo?.toString())
         outState.putString("setupMoveBoard", setupBoardMove?.board?.toString())
         outState.putString("setupMoveName", setupBoardMove?.name)
+        (viewer as? VideoViewer)?.let {
+            outState.putString("videoUri", it.uri.toString())
+            outState.putInt("videoPosition", it.positionMs())
+        }
         outState.putInt("currentTab", currentTab)
         outState.putBoolean("trashOpen", trashOpen)
     }
@@ -486,6 +526,7 @@ class MainActivity : Activity() {
         if (movingPhoto || pendingBoardMove != null) return
         if (!boardStore.hasAccess()) { requestBoardStorage(null); return }
         val photoViewer = viewer
+        (photoViewer as? VideoViewer)?.pausePlayback()
         val host = root
         if (boardPicker != null) return
         val picker = BoardPickerView(this, uri, boardStore, ::closeBoardPicker) { board, name ->

@@ -9,9 +9,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Build
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -20,7 +18,6 @@ import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 
@@ -53,7 +50,7 @@ class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> 
     private val hudBottomInset = dp(16)
     private val mediaGap = dp(10)
     private val top = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0x66000000) }
-    private val bottom = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, dp(6), 0); background = GradientDrawable().apply { setColor(0xee18181a.toInt()); cornerRadius = dp(32).toFloat() } }
+    private val bottom = ViewerActionBar(context, { uri }, addToBoard, moveToTrash)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
@@ -68,40 +65,6 @@ class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> 
         val back = ImageView(context).apply { setImageResource(R.drawable.ic_arrow_left); setColorFilter(Color.WHITE); setPadding(dp(16), dp(16), dp(16), dp(16)); contentDescription = "Back"; setOnClickListener { close() } }
         top.addView(back, LinearLayout.LayoutParams(dp(56), dp(56)))
         addView(top, LayoutParams(-1, topHeight, Gravity.TOP))
-        fun action(label: String, iconId: Int, enabled: Boolean = true, block: () -> Unit) {
-            val color = if (enabled) Color.WHITE else 0xff9b9b9b.toInt()
-            val item = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                contentDescription = if (enabled) label else "$label, unavailable"
-                isFocusable = enabled
-                isEnabled = enabled
-                if (enabled) setOnClickListener { block() }
-            }
-            val icon = ImageView(context).apply {
-                setImageResource(iconId)
-                setColorFilter(color)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            val caption = TextView(context).apply {
-                text = label
-                textSize = 12f
-                setTextColor(color)
-                gravity = Gravity.CENTER
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            item.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)))
-            item.addView(caption, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
-            bottom.addView(item, LinearLayout.LayoutParams(0, -1, 1f))
-        }
-        action("Share", R.drawable.ic_share_2) { sharePhoto(context, uri) }
-        action("Board", R.drawable.ic_bookmark) { addToBoard(uri) }
-        action("Details", R.drawable.ic_info) { showPhotoDetails(context, uri) }
-        action("Delete", R.drawable.ic_trash, Build.VERSION.SDK_INT >= 30) {
-            if (Build.VERSION.SDK_INT >= 30) moveToTrash(uri)
-        }
         addView(bottom, LayoutParams(-1, hudHeight, Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), hudBottomInset) })
         photo.setOnTouchListener { _, event -> handleTouch(event) }
         loadPhoto(uri)
