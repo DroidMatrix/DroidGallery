@@ -35,8 +35,9 @@ class MainActivity : Activity() {
     private lateinit var boardsView: BoardsView
     private lateinit var accessMessage: TextView
     private var pendingBoardName: String? = null
-    private data class BoardMove(val photo: Uri, val board: Uri)
+    private data class BoardMove(val photo: Uri, val board: Uri, val name: String)
     private var pendingBoardMove: BoardMove? = null
+    private var setupBoardMove: BoardMove? = null
     private var movingPhoto = false
     private var currentTab = 0
     private lateinit var settingsView: GallerySettingsView
@@ -56,7 +57,12 @@ class MainActivity : Activity() {
         val savedPhoto = savedInstanceState?.getString("movePhotoUri")
         val savedBoard = savedInstanceState?.getString("moveBoardUri")
         if (savedPhoto != null && savedBoard != null) {
-            pendingBoardMove = BoardMove(Uri.parse(savedPhoto), Uri.parse(savedBoard))
+            pendingBoardMove = BoardMove(Uri.parse(savedPhoto), Uri.parse(savedBoard), savedInstanceState.getString("moveBoardName").orEmpty())
+        }
+        val setupPhoto = savedInstanceState?.getString("setupMovePhoto")
+        val setupBoard = savedInstanceState?.getString("setupMoveBoard")
+        if (setupPhoto != null && setupBoard != null) {
+            setupBoardMove = BoardMove(Uri.parse(setupPhoto), Uri.parse(setupBoard), savedInstanceState.getString("setupMoveName").orEmpty())
         }
         currentTab = savedInstanceState?.getInt("currentTab") ?: 0
         trashOpen = Build.VERSION.SDK_INT >= 30 && savedInstanceState?.getBoolean("trashOpen") == true
@@ -180,54 +186,98 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun hasFullPhotoAccess(): Boolean =
+        if (Build.VERSION.SDK_INT >= 33) granted(Manifest.permission.READ_MEDIA_IMAGES)
+        else granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+
     private fun canManagePhotos(): Boolean =
-        Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this)
+        Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this) && hasFullPhotoAccess()
 
     private fun canConfirmBoardMoves(): Boolean =
         canManagePhotos() && granted(Manifest.permission.ACCESS_MEDIA_LOCATION)
 
     private fun manageMediaOperations() {
         if (Build.VERSION.SDK_INT < 31) return
-        val enabled = canManagePhotos()
         val actions = mutableListOf<Pair<String, (android.app.AlertDialog) -> Unit>>()
-        if (enabled && !canConfirmBoardMoves()) {
-            actions += "Enable for board moves" to { dialog ->
+        if (!canConfirmBoardMoves()) {
+            actions += "Set up full access" to { dialog ->
                 dialog.dismiss()
-                explainBoardMovePermission()
+                explainMediaSetup(null)
             }
         }
         actions += "Open Android settings" to { dialog ->
             dialog.dismiss()
-            try {
-                startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:$packageName")))
-            } catch (_: android.content.ActivityNotFoundException) {
-                boardMessage("Media management settings are unavailable on this device.")
-            }
+            openMediaManagementSettings()
         }
         actions += "Cancel" to { it.dismiss() }
         val message = when {
-            !enabled -> "Allow DroidGallery to use its own confirmations for Trash, restore, and permanent deletion."
-            !canConfirmBoardMoves() -> "DroidGallery confirms Trash actions. Android still confirms board moves."
-            else -> "DroidGallery confirms board moves and Trash actions. You can turn this off in Android settings."
+            canConfirmBoardMoves() -> "DroidGallery confirms board moves and Trash actions. You can turn this off in Android settings."
+            canManagePhotos() -> "Trash is enabled. Finish setup to use DroidGallery’s confirmation for board moves."
+            else -> "Use DroidGallery’s own confirmations for board moves and Trash actions."
         }
         FancyDialog.show(this, "Media management", message, actions = actions)
     }
 
-    private fun explainBoardMovePermission() {
-        FancyDialog.show(this, "Allow board moves", "Android requires photo location access to use DroidGallery's confirmation for board moves. DroidGallery doesn't read photo locations.", actions = listOf(
+    private fun openMediaManagementSettings(forSetup: Boolean = false) {
+        if (Build.VERSION.SDK_INT < 31) return
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:$packageName"))
+            if (forSetup) startActivityForResult(intent, 206) else startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            setupBoardMove = null
+            boardMessage("Media management settings are unavailable on this device.")
+        }
+    }
+
+    private fun explainMediaSetup(move: BoardMove?) {
+        FancyDialog.show(this, "Set up media management", "Android requires full photo access and Media management. It also requires photo location access for board moves. DroidGallery doesn’t read photo locations.", actions = listOf(
             "Continue" to { dialog ->
                 dialog.dismiss()
-                val prefs = getPreferences(MODE_PRIVATE)
-                val permission = Manifest.permission.ACCESS_MEDIA_LOCATION
-                if (prefs.getBoolean("askedPhotoLocation", false) && !shouldShowRequestPermissionRationale(permission)) {
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-                } else {
-                    prefs.edit().putBoolean("askedPhotoLocation", true).apply()
-                    requestPermissions(arrayOf(permission), 102)
-                }
+                setupBoardMove = move
+                continueMediaSetup()
             },
             "Cancel" to { it.dismiss() }
         ))
+    }
+
+    private fun continueMediaSetup() {
+        if (Build.VERSION.SDK_INT < 31) return
+        refreshPermissions()
+        if (canConfirmBoardMoves()) {
+            val move = setupBoardMove
+            setupBoardMove = null
+            if (move != null) showMoveConfirmation(move)
+            return
+        }
+        if (!hasFullPhotoAccess() || !granted(Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+            val read = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+            val permissions = buildList {
+                if (!hasFullPhotoAccess()) {
+                    add(read)
+                    if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                }
+                if (!granted(Manifest.permission.ACCESS_MEDIA_LOCATION)) add(Manifest.permission.ACCESS_MEDIA_LOCATION)
+            }
+            val prefs = getPreferences(MODE_PRIVATE)
+            if (permissions.any { prefs.getBoolean("setup:$it", false) && !shouldShowRequestPermissionRationale(it) }) {
+                startActivityForResult(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")), 207)
+            } else {
+                prefs.edit().apply { permissions.forEach { putBoolean("setup:$it", true) } }.apply()
+                requestPermissions(permissions.toTypedArray(), 102)
+            }
+        } else {
+            openMediaManagementSettings(forSetup = true)
+        }
+    }
+
+    private fun finishMediaSetupAfterPhotoAccess() {
+        refreshPermissions()
+        if (hasFullPhotoAccess() && granted(Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+            continueMediaSetup()
+        } else {
+            setupBoardMove = null
+            boardMessage("Full setup needs photo and photo location access.")
+        }
     }
 
     private fun confirmManagedAction(
@@ -349,6 +399,10 @@ class MainActivity : Activity() {
         outState.putString("pendingBoardName", pendingBoardName)
         outState.putString("movePhotoUri", pendingBoardMove?.photo?.toString())
         outState.putString("moveBoardUri", pendingBoardMove?.board?.toString())
+        outState.putString("moveBoardName", pendingBoardMove?.name)
+        outState.putString("setupMovePhoto", setupBoardMove?.photo?.toString())
+        outState.putString("setupMoveBoard", setupBoardMove?.board?.toString())
+        outState.putString("setupMoveName", setupBoardMove?.name)
         outState.putInt("currentTab", currentTab)
         outState.putBoolean("trashOpen", trashOpen)
     }
@@ -365,6 +419,11 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
+            206 -> {
+                if (canConfirmBoardMoves()) continueMediaSetup()
+                else setupBoardMove = null
+            }
+            207 -> finishMediaSetupAfterPhotoAccess()
             201 -> if (resultCode == RESULT_OK && data != null) {
                 try {
                     boardStore.connect(checkNotNull(data.data), data.flags)
@@ -446,13 +505,29 @@ class MainActivity : Activity() {
                 }
                 ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), cursor.getLong(0))
             }
-            val move = BoardMove(photo, board)
-            confirmManagedAction(canConfirmBoardMoves(), "Move photo?", "Move this photo to $name.", "Move photo") {
-                launchBoardMove(move)
+            val move = BoardMove(photo, board, name)
+            when {
+                canConfirmBoardMoves() -> showMoveConfirmation(move)
+                Build.VERSION.SDK_INT >= 31 -> offerMoveSetup(move)
+                else -> launchBoardMove(move)
             }
         } catch (error: Exception) {
             boardMessage(error.message ?: "Could not prepare this photo to move.")
         }
+    }
+
+    private fun showMoveConfirmation(move: BoardMove) {
+        confirmManagedAction(canConfirmBoardMoves(), "Move photo?", "Move this photo to ${move.name}.", "Move photo") {
+            launchBoardMove(move)
+        }
+    }
+
+    private fun offerMoveSetup(move: BoardMove) {
+        FancyDialog.show(this, "Move photo?", "Finish Media management setup to use DroidGallery’s confirmation, or let Android approve this move.", actions = listOf(
+            "Set up media management" to { dialog -> dialog.dismiss(); explainMediaSetup(move) },
+            "Use Android confirmation" to { dialog -> dialog.dismiss(); launchBoardMove(move) },
+            "Cancel" to { it.dismiss() }
+        ))
     }
 
     private fun launchBoardMove(move: BoardMove) {
@@ -472,19 +547,36 @@ class MainActivity : Activity() {
         movingPhoto = true
         Thread {
             val moved = runCatching {
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, boardStore.boardPath(move.board))
+                val destination = boardStore.boardPath(move.board)
+                val values = ContentValues().apply { put(MediaStore.MediaColumns.RELATIVE_PATH, destination) }
+                check(contentResolver.update(move.photo, values, null, null) == 1) {
+                    "Android couldn’t move this photo."
                 }
-                check(contentResolver.update(move.photo, values, null, null) == 1)
+                contentResolver.query(move.photo, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)
+                    ?.use { cursor -> cursor.moveToFirst() && cursor.getString(0) == destination } == true
             }
             ui {
                 movingPhoto = false
-                if (moved.isSuccess) {
-                    closeViewer()
-                    gallery.reload()
-                    boardMessage("Photo moved")
-                } else {
-                    boardMessage("Could not move this photo.")
+                when {
+                    moved.getOrNull() == true -> {
+                        closeViewer()
+                        gallery.reload()
+                        boardMessage("Photo moved")
+                    }
+                    moved.isSuccess -> {
+                        gallery.reload()
+                        if (currentTab == 1) boardsView.refresh()
+                        boardMessage("Couldn’t verify the move. Check the board before retrying.")
+                    }
+                    else -> {
+                        android.util.Log.w("DroidGallery", "Board move failed", moved.exceptionOrNull())
+                        val message = if (moved.exceptionOrNull() is SecurityException) {
+                            "Android didn’t allow the move. Check photo access and try again."
+                        } else {
+                            "Couldn’t move the photo. Check that the board folder is available."
+                        }
+                        boardMessage(message)
+                    }
                 }
             }
         }.start()
@@ -504,7 +596,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 101) { updateHomeVisibility(); refreshPermissions(); if (hasMediaAccess()) gallery.reload() }
-        if (requestCode == 102) refreshPermissions()
+        if (requestCode == 102) finishMediaSetupAfterPhotoAccess()
     }
     private fun updateHomeVisibility() {
         val access = hasMediaAccess()

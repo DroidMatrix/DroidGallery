@@ -8,7 +8,7 @@ Home shows accessible photos and videos from Android MediaStore, newest first, w
 
 The update button downloads an APK and opens Android's installer for your confirmation. Android may ask you to allow installs from DroidGallery. Release assets are checked for the app package, newer version and matching signing certificate.
 
-On Android 12 and later, **Settings → Permissions → Media management** lets you opt into DroidGallery confirmations for Trash, restore, and permanent deletion. Board moves can use the same confirmation if you also grant Android’s separate photo location permission. DroidGallery does not read photo locations. You can revoke access from Android settings.
+On Android 12 and later, **Settings → Permissions → Media management** lets you opt into DroidGallery confirmations for Trash, restore, and permanent deletion. Choose Set up full access to finish permission setup for board moves too. Android requires full photo access and photo location permission for this. DroidGallery does not read photo locations. You can revoke access from Android settings.
 
 ## Build
 
