@@ -29,11 +29,11 @@ class TrashView(
     onBack: () -> Unit,
     private val onAction: (List<Uri>, Boolean) -> Unit
 ) : LinearLayout(context) {
-    private data class Photo(val uri: Uri, val name: String, val expires: Long)
+    private data class Item(val uri: Uri, val name: String, val expires: Long, val video: Boolean)
     private val worker = Executors.newSingleThreadExecutor()
     private val thumbnails = Executors.newFixedThreadPool(2)
     private var generation = 0
-    private var photos = emptyList<Photo>()
+    private var photos = emptyList<Item>()
     private val selected = linkedSetOf<Uri>()
     private var selecting = false
     private val message = TextView(context).apply { gravity = Gravity.CENTER; textSize = 15f }
@@ -105,21 +105,25 @@ class TrashView(
         }
     }
 
-    private fun query(): List<Photo> {
+    private fun query(): List<Item> {
         val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.DATE_EXPIRES, MediaStore.MediaColumns.VOLUME_NAME)
         val args = Bundle().apply {
             putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
-            putStringArray(android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.MediaColumns.DATE_EXPIRES))
         }
-        return checkNotNull(context.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, args, null)).use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    val base = MediaStore.Images.Media.getContentUri(cursor.getString(3))
-                    add(Photo(ContentUris.withAppendedId(base, cursor.getLong(0)), cursor.getString(1) ?: "Photo", cursor.getLong(2)))
+        return buildList {
+            for (video in listOf(false, true)) {
+                val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                checkNotNull(context.contentResolver.query(collection, projection, args, null)).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val volume = cursor.getString(3)
+                        val base = if (video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume)
+                        val name = cursor.getString(1) ?: if (video) "Video" else "Photo"
+                        add(Item(ContentUris.withAppendedId(base, cursor.getLong(0)), name, cursor.getLong(2), video))
+                    }
                 }
             }
-        }
+        }.sortedBy { it.expires }
     }
 
     fun close() {
@@ -196,7 +200,8 @@ class TrashView(
                 else -> "$days days left"
             }
             val active = photo.uri in selected
-            holder.info.text = if (active) "✓  $expiry" else expiry
+            val prefix = if (active) "✓  " else if (photo.video) "▶  " else ""
+            holder.info.text = prefix + expiry
             holder.tile.contentDescription = photo.name + if (active) ", selected" else ""
             holder.tile.isSelected = active
             holder.tile.setOnClickListener {

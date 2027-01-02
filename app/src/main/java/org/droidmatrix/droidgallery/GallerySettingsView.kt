@@ -62,8 +62,8 @@ class GallerySettingsView(
     fun setTrashCount(count: Int?) {
         trashCount.text = when (count) {
             null -> ""
-            1 -> "1 photo"
-            else -> "$count photos"
+            1 -> "1 item"
+            else -> "$count items"
         }
     }
 

@@ -22,7 +22,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
 
-class BoardsView(context: Context, private val store: BoardsStore, private val decode: (Uri) -> Bitmap?, private val connectFolder: (String?) -> Unit, private val openPhoto: (Uri) -> Unit) : LinearLayout(context) {
+class BoardsView(context: Context, private val store: BoardsStore, private val decode: (Uri) -> Bitmap?, private val connectFolder: (String?) -> Unit, private val openMedia: (Uri, Boolean) -> Unit) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(n: Int) = (n * density + 0.5f).toInt()
     private val worker = Executors.newFixedThreadPool(2)
@@ -44,7 +44,12 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
     fun refresh() { render() }
     fun isInsideBoard() = boardId != null
     fun goBack() { boardId = null; render() }
-    fun adjacent(uri: Uri, direction: Int): Uri? { val list = runCatching { boardId?.let(store::members) }.getOrNull() ?: return null; val index = list.indexOf(uri); return if (index >= 0) list.getOrNull(index + direction) else null }
+    fun adjacent(uri: Uri, direction: Int): Uri? {
+        val list = runCatching { boardId?.let(store::members) }.getOrNull()
+            ?.filterNot { it.video }?.map { it.uri } ?: return null
+        val index = list.indexOf(uri)
+        return if (index >= 0) list.getOrNull(index + direction) else null
+    }
     fun promptCreate(draft: String = "") {
         val input = EditText(context).apply {
             hint = "Board name"; setSingleLine(); textSize = 16f
@@ -162,7 +167,7 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
                     val menu = TextView(context).apply { text = "⋯"; textSize = 26f; gravity = Gravity.CENTER; contentDescription = "Options for ${board.name}" }
                     menu.setOnClickListener { boardMenu(board) }
                     row.addView(menu, LayoutParams(dp(48), dp(48)))
-                    item.addView(row); item.addView(TextView(context).apply { text = "${board.count} photos"; textSize = 13f; setTextColor(Color.DKGRAY) })
+                    item.addView(row); item.addView(TextView(context).apply { text = if (board.count == 1) "1 item" else "${board.count} items"; textSize = 13f; setTextColor(Color.DKGRAY) })
                     line.addView(item, LayoutParams(0, -2, 1f).apply { if (index == 0) marginEnd = dp(6) else marginStart = dp(6) })
                 }
                 if (pair.size == 1) line.addView(View(context), LayoutParams(0, 1, 1f).apply { marginStart = dp(6) })
@@ -173,9 +178,39 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
             val id = boardId ?: return
             val title = store.boards().firstOrNull { it.id == id }?.name ?: "Board"
             grid.addView(TextView(context).apply { text = title; textSize = 20f; setTypeface(null, Typeface.BOLD); setPadding(0, dp(16), 0, dp(8)) })
-            val photos = store.members(id)
-            if (photos.isEmpty()) grid.addView(TextView(context).apply { text = "No photos yet. Open a photo and tap Board to add it."; setTextColor(Color.DKGRAY) })
-            photos.chunked(2).forEach { pair -> val line = LinearLayout(context).apply { orientation = HORIZONTAL }; pair.forEachIndexed { index, uri -> val img = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = rounded(0xffe8e8e8.toInt(), 16); clipToOutline = true; contentDescription = "Open photo"; setOnClickListener { openPhoto(uri) } }; line.addView(img, LayoutParams(0, dp(150), 1f).apply { if (index == 0) marginEnd = dp(6) else marginStart = dp(6) }); cover(uri, img, token) }; if (pair.size == 1) line.addView(View(context), LayoutParams(0, 1, 1f)); grid.addView(line, LayoutParams(-1, -2).apply { topMargin = dp(12) }) }
+            val media = store.members(id)
+            if (media.isEmpty()) grid.addView(TextView(context).apply {
+                text = "No items yet. Hold a photo or video on Home to move it here."
+                setTextColor(Color.DKGRAY)
+            })
+            media.chunked(2).forEach { pair ->
+                val line = LinearLayout(context).apply { orientation = HORIZONTAL }
+                pair.forEachIndexed { index, item ->
+                    val tile = FrameLayout(context).apply {
+                        background = rounded(0xffe8e8e8.toInt(), 16)
+                        clipToOutline = true
+                        contentDescription = if (item.video) "Play video" else "Open photo"
+                        setOnClickListener { openMedia(item.uri, item.video) }
+                    }
+                    val image = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+                    tile.addView(image, FrameLayout.LayoutParams(-1, -1))
+                    if (item.video) {
+                        tile.addView(TextView(context).apply {
+                            text = "▶"
+                            gravity = Gravity.CENTER
+                            setTextColor(Color.WHITE)
+                            setShadowLayer(3f, 0f, 1f, Color.BLACK)
+                        }, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.BOTTOM or Gravity.END))
+                    }
+                    line.addView(tile, LayoutParams(0, dp(150), 1f).apply {
+                        if (index == 0) marginEnd = dp(6) else marginStart = dp(6)
+                    })
+                    cover(item.uri, image, token)
+                }
+                if (pair.size == 1) line.addView(View(context), LayoutParams(0, 1, 1f).apply { marginStart = dp(6) })
+                grid.addView(line, LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            }
+
         }
     }
     fun close() { generation++; worker.shutdownNow() }

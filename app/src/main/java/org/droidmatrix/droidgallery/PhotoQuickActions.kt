@@ -26,11 +26,12 @@ enum class PhotoQuickAction(val label: String, val icon: Int, val minSdk: Int = 
 }
 
 fun sharePhoto(context: Context, uri: Uri) {
+    val type = context.contentResolver.getType(uri) ?: "image/*"
     val intent = Intent(Intent.ACTION_SEND)
-        .setType(context.contentResolver.getType(uri) ?: "image/*")
+        .setType(type)
         .putExtra(Intent.EXTRA_STREAM, uri)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(Intent.createChooser(intent, "Share photo"))
+    context.startActivity(Intent.createChooser(intent, if (type.startsWith("video/")) "Share video" else "Share photo"))
 }
 
 fun showPhotoDetails(context: Context, uri: Uri) {
@@ -45,7 +46,8 @@ fun showPhotoDetails(context: Context, uri: Uri) {
             }
         }
     }
-    FancyDialog.show(context, "Photo details", "Name: $name\nSize: $size", actions = listOf("Close" to { it.dismiss() }))
+    val title = if (context.contentResolver.getType(uri)?.startsWith("video/") == true) "Video details" else "Photo details"
+    FancyDialog.show(context, title, "Name: $name\nSize: $size", actions = listOf("Close" to { it.dismiss() }))
 }
 
 class PhotoQuickActions private constructor(

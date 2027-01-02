@@ -162,10 +162,6 @@ class GalleryView(
         val cell = holder.cell
         cell.setOnTouchListener(null)
         cell.setOnLongClickListener(null)
-        if (item.video) {
-            cell.isLongClickable = false
-            return
-        }
         var downX: Float? = null
         var downY: Float? = null
         var menu: PhotoQuickActions? = null

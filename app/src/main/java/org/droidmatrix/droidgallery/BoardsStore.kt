@@ -96,18 +96,20 @@ class BoardsStore(context: Context) {
         return "DCIM/DroidGallery/Boards/${entry.name}/"
     }
 
-    fun members(id: Uri): List<Uri> = children(id)
-        .filter { it.mime.startsWith("image/") && !it.name.startsWith('.') }
+    data class Member(val uri: Uri, val video: Boolean)
+
+    fun members(id: Uri): List<Member> = children(id)
+        .filter { (it.mime.startsWith("image/") || it.mime.startsWith("video/")) && !it.name.startsWith('.') }
         .sortedByDescending { it.modified }
-        .map { it.uri }
+        .map { Member(it.uri, it.mime.startsWith("video/")) }
 
     fun boards(filter: String = ""): List<Board> {
         if (!hasAccess()) return emptyList()
         return children(root()).filter {
             it.mime == Document.MIME_TYPE_DIR && it.name.contains(filter, ignoreCase = true)
         }.sortedBy { it.name.lowercase() }.map {
-            val photos = members(it.uri)
-            Board(it.uri, it.name, photos.size, photos.take(3))
+            val media = members(it.uri)
+            Board(it.uri, it.name, media.size, media.take(3).map(Member::uri))
         }
     }
 }
