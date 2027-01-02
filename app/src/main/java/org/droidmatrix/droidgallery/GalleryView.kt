@@ -29,9 +29,13 @@ import java.util.concurrent.Executors
 class GalleryView(
     context: Context,
     private val onOpen: (Uri, Boolean) -> Unit,
-    private val onHold: (Uri, ImageView, Float?, Float?) -> PhotoQuickActions?
+    private val onHold: ((Uri, ImageView, Float?, Float?) -> PhotoQuickActions?)? = null,
+    private val bottomPaddingDp: Int = 88
 ) : FrameLayout(context) {
-    private data class Media(val uri: Uri, val video: Boolean, val ratio: Float)
+    data class TrashTile(val uri: Uri, val video: Boolean, val name: String, val age: String)
+
+    private data class Media(val uri: Uri, val video: Boolean, val ratio: Float, val trash: TrashTile? = null)
+    private var selectedTrash = emptySet<Uri>()
     private val worker = Executors.newSingleThreadExecutor()
     private val thumbnails = Executors.newFixedThreadPool(2)
     private val cache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
@@ -43,7 +47,7 @@ class GalleryView(
     private val adapter = MediaAdapter()
     private var generation = 0
     private var loading = false
-    private var hasMore = true
+    private var hasMore = false
     private var offset = 0
     private val pageSize = 80
     @Volatile private var closed = false
@@ -55,7 +59,7 @@ class GalleryView(
         grid.adapter = adapter
         grid.clipToPadding = false
         val p = (4 * resources.displayMetrics.density).toInt()
-        grid.setPadding(p, p, p, (88 * resources.displayMetrics.density).toInt())
+        grid.setPadding(p, p, p, (bottomPaddingDp * resources.displayMetrics.density).toInt())
         grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 val last = (recyclerView.layoutManager as StaggeredGridLayoutManager).findLastVisibleItemPositions(null).maxOrNull() ?: -1
@@ -111,6 +115,26 @@ class GalleryView(
                     "No items yet. Hold a photo or video on Home to move it here."
                 empty.visibility = if (media.isEmpty()) View.VISIBLE else View.GONE
             }
+        }
+    }
+
+    fun showTrash(items: List<TrashTile>) {
+        generation++
+        hasMore = false
+        loading = false
+        val next = items.map { Media(it.uri, it.video, 0f, it) }
+        if (media.map { it.uri } != next.map { it.uri }) grid.layoutManager = newLayout()
+        media.clear()
+        media.addAll(next)
+        empty.visibility = View.GONE
+        adapter.notifyDataSetChanged()
+    }
+
+    fun markTrashSelection(selection: Set<Uri>) {
+        val changed = (selectedTrash - selection) + (selection - selectedTrash)
+        selectedTrash = selection.toSet()
+        media.forEachIndexed { index, item ->
+            if (item.uri in changed) adapter.notifyItemChanged(index)
         }
     }
 
@@ -201,16 +225,27 @@ class GalleryView(
             super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
         }
     }
-    private inner class Holder(val cell: MediaCell, val image: ImageView, val badge: TextView) : RecyclerView.ViewHolder(cell) { var key: String? = null }
+    private inner class Holder(
+        val cell: MediaCell,
+        val image: ImageView,
+        val badge: TextView,
+        val age: TextView,
+        val check: TextView
+    ) : RecyclerView.ViewHolder(cell) { var key: String? = null }
     private fun bindQuickActions(holder: Holder, item: Media) {
         val cell = holder.cell
         cell.setOnTouchListener(null)
         cell.setOnLongClickListener(null)
+        val openHold = onHold
+        if (openHold == null) {
+            cell.isLongClickable = false
+            return
+        }
         var downX: Float? = null
         var downY: Float? = null
         var menu: PhotoQuickActions? = null
         cell.setOnLongClickListener {
-            menu = onHold(item.uri, holder.image, downX, downY)
+            menu = openHold(item.uri, holder.image, downX, downY)
             if (menu != null) cell.parent?.requestDisallowInterceptTouchEvent(true)
             menu != null
         }
@@ -256,7 +291,28 @@ class GalleryView(
             }
             val badge = TextView(parent.context).apply { text = "▶"; setTextColor(Color.WHITE); textSize = 18f; setShadowLayer(3f, 0f, 1f, Color.BLACK); gravity = Gravity.CENTER }
             cell.addView(image, LayoutParams(-1, -1)); cell.addView(badge, LayoutParams((36 * resources.displayMetrics.density).toInt(), (36 * resources.displayMetrics.density).toInt(), Gravity.BOTTOM or Gravity.END))
-            return Holder(cell, image, badge)
+            fun pill(text: String, foreground: Int, fill: Int) = TextView(parent.context).apply {
+                this.text = text
+                textSize = 11f
+                setTextColor(foreground)
+                gravity = Gravity.CENTER
+                setSingleLine()
+                maxWidth = (110 * resources.displayMetrics.density).toInt()
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(7 * p / 3, p, 7 * p / 3, p)
+                background = GradientDrawable().apply { setColor(fill); cornerRadius = 4f * p }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                visibility = View.GONE
+            }
+            val age = pill("", Color.WHITE, 0xe6181819.toInt())
+            val check = pill("✓", Color.BLACK, 0xfffaf7f3.toInt())
+            cell.addView(age, LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                topMargin = p * 2; marginStart = p * 2
+            })
+            cell.addView(check, LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                topMargin = p * 2; marginEnd = p * 2
+            })
+            return Holder(cell, image, badge, age, check)
         }
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = media[position]; val key = item.uri.toString(); holder.key = key
@@ -264,7 +320,14 @@ class GalleryView(
             holder.cell.setOnClickListener { onOpen(item.uri, item.video) }
             bindQuickActions(holder, item)
             holder.badge.visibility = if (item.video) View.VISIBLE else View.GONE
-            holder.image.contentDescription = if (item.video) "Video thumbnail" else "Photo thumbnail"
+            val trash = item.trash
+            val selected = item.uri in selectedTrash
+            holder.cell.isSelected = selected
+            holder.cell.contentDescription = trash?.let { "${it.name}, ${it.age}" + if (selected) ", selected" else "" }
+            holder.age.text = trash?.age
+            holder.age.visibility = if (trash == null) View.GONE else View.VISIBLE
+            holder.check.visibility = if (selected) View.VISIBLE else View.GONE
+            holder.image.contentDescription = if (trash != null) null else if (item.video) "Video thumbnail" else "Photo thumbnail"
             val cached = cache.get(key)
             holder.image.setImageBitmap(cached)
             if (cached != null) {

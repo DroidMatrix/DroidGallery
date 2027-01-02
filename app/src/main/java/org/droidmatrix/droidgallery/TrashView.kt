@@ -9,17 +9,13 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
-import android.util.Size
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.RequiresApi
-import androidx.recyclerview.widget.GridLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
 import kotlin.math.ceil
 
@@ -29,19 +25,21 @@ class TrashView(
     onBack: () -> Unit,
     private val onAction: (List<Uri>, Boolean) -> Unit
 ) : LinearLayout(context) {
-    private data class Item(val uri: Uri, val name: String, val expires: Long, val video: Boolean)
+    private data class Item(val uri: Uri, val name: String, val expires: Long, val video: Boolean, val key: String)
+    private val dates = context.getSharedPreferences("trash_dates", Context.MODE_PRIVATE)
     private val worker = Executors.newSingleThreadExecutor()
-    private val thumbnails = Executors.newFixedThreadPool(2)
     private var generation = 0
     private var photos = emptyList<Item>()
     private val selected = linkedSetOf<Uri>()
     private var selecting = false
     private val message = TextView(context).apply { gravity = Gravity.CENTER; textSize = 15f }
-    private val adapter = PhotoAdapter()
-    private val grid = RecyclerView(context).apply {
-        layoutManager = GridLayoutManager(context, 2)
-        adapter = this@TrashView.adapter
-    }
+    private val grid: GalleryView = GalleryView(context, { uri, _ ->
+        if (uri in selected) selected.remove(uri)
+        else if (selected.size < 2000) selected.add(uri)
+        selecting = true
+        updateControls()
+        gridSelectionChanged()
+    }, bottomPaddingDp = 12)
     private val select = button("Select", Color.BLACK).apply {
         setOnClickListener { toggleSelection() }
     }
@@ -58,7 +56,7 @@ class TrashView(
 
     init {
         orientation = VERTICAL
-        setPadding(dp(12), dp(6), dp(12), dp(12))
+        setPadding(0, dp(6), 0, dp(12))
         val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(ImageView(context).apply {
             setImageResource(R.drawable.ic_arrow_left)
@@ -74,10 +72,10 @@ class TrashView(
             setTypeface(null, android.graphics.Typeface.BOLD)
         }, LayoutParams(0, -2, 1f))
         header.addView(select, LayoutParams(-2, dp(48)))
-        addView(header)
+        addView(header, LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), 0) })
         addView(message, LayoutParams(-1, 0, 1f))
         addView(grid, LayoutParams(-1, 0, 1f))
-        addView(actions)
+        addView(actions, LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), 0) })
         updateControls()
     }
 
@@ -90,12 +88,16 @@ class TrashView(
         }
         worker.execute {
             val result = runCatching { query() }
+            val tiles = result.getOrDefault(emptyList()).map {
+                GalleryView.TrashTile(it.uri, it.video, it.name, age(it))
+            }
             post {
                 if (token != generation) return@post
                 photos = result.getOrDefault(emptyList())
                 selected.retainAll(photos.map { it.uri }.toSet())
                 if (photos.isEmpty()) selecting = false
-                adapter.notifyDataSetChanged()
+                grid.showTrash(tiles)
+                gridSelectionChanged()
                 message.text = if (result.isFailure) "Could not load Trash" else "Trash is empty"
                 message.visibility = if (photos.isEmpty()) VISIBLE else GONE
                 grid.visibility = if (photos.isEmpty()) GONE else VISIBLE
@@ -119,30 +121,70 @@ class TrashView(
                         val volume = cursor.getString(3)
                         val base = if (video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume)
                         val name = cursor.getString(1) ?: if (video) "Video" else "Photo"
-                        add(Item(ContentUris.withAppendedId(base, cursor.getLong(0)), name, cursor.getLong(2), video))
+                        val id = cursor.getLong(0)
+                        add(Item(ContentUris.withAppendedId(base, id), name, cursor.getLong(2), video, "$volume/$id"))
                     }
                 }
             }
         }.sortedBy { it.expires }
     }
 
+    fun recordMove(uri: Uri) {
+        if (worker.isShutdown) return
+        val now = System.currentTimeMillis() / 1000
+        worker.execute {
+            runCatching {
+                val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.VOLUME_NAME,
+                    MediaStore.MediaColumns.DATE_EXPIRES)
+                val args = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY) }
+                context.contentResolver.query(uri, projection, args, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val key = "${cursor.getString(1)}/${cursor.getLong(0)}"
+                        dates.edit().putString(key, "${cursor.getLong(2)}:$now").apply()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun age(item: Item): String {
+        val now = System.currentTimeMillis() / 1000
+        val recorded = dates.getString(item.key, null)?.split(':', limit = 2)
+        val moved = recorded?.takeIf { it.firstOrNull()?.toLongOrNull() == item.expires }
+            ?.getOrNull(1)?.toLongOrNull()
+        if (moved != null) {
+            val days = ((now - moved).coerceAtLeast(0)) / 86400
+            return if (days == 1L) "1 day elapsed" else "$days days elapsed"
+        }
+        if (item.expires <= 0) return "In Trash"
+        val days = ceil((item.expires - now) / 86400.0).toLong()
+        return when {
+            days <= 0 -> "Expires soon"
+            days == 1L -> "1 day left"
+            else -> "$days days left"
+        }
+    }
+
+    private fun gridSelectionChanged() = grid.markTrashSelection(selected)
+
     fun close() {
         generation++
         worker.shutdownNow()
-        thumbnails.shutdownNow()
+        grid.close()
     }
 
     fun clearSelection() {
         selected.clear()
         selecting = false
         updateControls()
+        gridSelectionChanged()
     }
 
     private fun toggleSelection() {
         selecting = !selecting
         selected.clear()
         updateControls()
-        adapter.notifyDataSetChanged()
+        gridSelectionChanged()
     }
 
     private fun updateControls() {
@@ -164,67 +206,4 @@ class TrashView(
     private fun dp(n: Int) = (n * resources.displayMetrics.density + 0.5f).toInt()
     private fun rounded(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(14).toFloat() }
 
-    private inner class Holder(val tile: LinearLayout, val image: ImageView, val info: TextView) : RecyclerView.ViewHolder(tile) {
-        var bound: Uri? = null
-    }
-
-    private inner class PhotoAdapter : RecyclerView.Adapter<Holder>() {
-        override fun getItemCount() = photos.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-            val tile = LinearLayout(context).apply {
-                orientation = VERTICAL
-                setPadding(dp(4), dp(4), dp(4), dp(8))
-                layoutParams = RecyclerView.LayoutParams(-1, -2)
-            }
-            val image = ImageView(context).apply {
-                background = rounded(0xffe8e3df.toInt())
-                clipToOutline = true
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            val info = TextView(context).apply { textSize = 13f; setPadding(dp(2), dp(4), 0, 0) }
-            tile.addView(image, LayoutParams(-1, dp(132)))
-            tile.addView(info, LayoutParams(-1, -2))
-            return Holder(tile, image, info)
-        }
-
-        override fun onBindViewHolder(holder: Holder, position: Int) {
-            val photo = photos[position]
-            holder.bound = photo.uri
-            val days = ceil((photo.expires - System.currentTimeMillis() / 1000.0) / 86400).toLong().coerceAtLeast(0)
-            val expiry = when {
-                photo.expires <= 0 -> "In Trash"
-                days == 0L -> "Expires soon"
-                days == 1L -> "1 day left"
-                else -> "$days days left"
-            }
-            val active = photo.uri in selected
-            val prefix = if (active) "✓  " else if (photo.video) "▶  " else ""
-            holder.info.text = prefix + expiry
-            holder.tile.contentDescription = photo.name + if (active) ", selected" else ""
-            holder.tile.isSelected = active
-            holder.tile.setOnClickListener {
-                if (photo.uri in selected) selected.remove(photo.uri)
-                else if (selected.size < 2000) selected.add(photo.uri)
-                selecting = true
-                updateControls()
-                val index = holder.bindingAdapterPosition
-                if (index != RecyclerView.NO_POSITION) notifyItemChanged(index)
-            }
-            holder.image.setImageBitmap(null)
-            if (thumbnails.isShutdown) return
-            thumbnails.execute {
-                val bitmap = runCatching {
-                    context.contentResolver.loadThumbnail(photo.uri, Size(320, 320), null)
-                }.getOrNull()
-                holder.image.post { if (holder.bound == photo.uri) holder.image.setImageBitmap(bitmap) }
-            }
-        }
-
-        override fun onViewRecycled(holder: Holder) {
-            holder.bound = null
-            holder.image.setImageBitmap(null)
-        }
-    }
 }

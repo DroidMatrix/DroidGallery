@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     private lateinit var vault: TextView
     private var trashView: TrashView? = null
     private var trashOpen = false
+    private var pendingTrashMove: Uri? = null
     private var viewer: FrameLayout? = null
     private var videoLightStatus = false
     private var videoLightNavigation = false
@@ -60,6 +61,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingBoardName = savedInstanceState?.getString("pendingBoardName")
+        pendingTrashMove = savedInstanceState?.getString("pendingTrashMove")?.let(Uri::parse)
         val savedPhoto = savedInstanceState?.getString("movePhotoUri")
         val savedBoard = savedInstanceState?.getString("moveBoardUri")
         if (savedPhoto != null && savedBoard != null) {
@@ -394,9 +396,11 @@ class MainActivity : Activity() {
                     boardMessage("Android could not find this $item in shared media.")
                 } else {
                     val request = MediaStore.createTrashRequest(contentResolver, listOf(media), true)
+                    pendingTrashMove = media
                     startIntentSenderForResult(request.intentSender, 203, null, 0, 0, 0)
                 }
             } catch (_: Exception) {
+                pendingTrashMove = null
                 boardMessage("Could not move this $item to Trash.")
             }
         }
@@ -466,6 +470,7 @@ class MainActivity : Activity() {
         }
         outState.putInt("currentTab", currentTab)
         outState.putBoolean("trashOpen", trashOpen)
+        outState.putString("pendingTrashMove", pendingTrashMove?.toString())
     }
 
     private fun connectBoardsFolder() {
@@ -501,13 +506,19 @@ class MainActivity : Activity() {
                     if (boardStore.hasAccess() && pendingBoardName != null) showTab(1)
                 }
             }
-            203, 204, 205 -> if (resultCode == RESULT_OK) {
-                if (requestCode == 203) {
+            203 -> {
+                val moved = pendingTrashMove
+                pendingTrashMove = null
+                if (resultCode == RESULT_OK) {
+                    if (Build.VERSION.SDK_INT >= 30 && moved != null) trashView?.recordMove(moved)
                     closeViewer()
                     boardMessage("Moved to Trash")
-                } else if (Build.VERSION.SDK_INT >= 30) {
-                    trashView?.clearSelection()
+                    gallery.reload()
+                    refreshTrash(showLoading = false)
                 }
+            }
+            204, 205 -> if (resultCode == RESULT_OK) {
+                if (Build.VERSION.SDK_INT >= 30) trashView?.clearSelection()
                 gallery.reload()
                 refreshTrash(showLoading = false)
             }
