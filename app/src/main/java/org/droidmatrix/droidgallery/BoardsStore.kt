@@ -19,6 +19,11 @@ class BoardsStore(context: Context) : SQLiteOpenHelper(context.applicationContex
         require(name.isNotBlank() && name.length <= 80)
         return writableDatabase.insertOrThrow("boards", null, ContentValues().apply { put("name", name.trim()) })
     }
+    fun rename(id: Long, name: String) {
+        require(name.isNotBlank() && name.length <= 80)
+        writableDatabase.update("boards", ContentValues().apply { put("name", name.trim()) }, "id=?", arrayOf(id.toString()))
+    }
+    fun delete(id: Long) { writableDatabase.delete("boards", "id=?", arrayOf(id.toString())) }
     fun add(boardId: Long, uri: Uri): Boolean = writableDatabase.insertWithOnConflict("board_items", null,
         ContentValues().apply { put("board_id", boardId); put("uri", uri.toString()); put("added", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     fun members(boardId: Long): List<Uri> = readableDatabase.rawQuery("SELECT uri FROM board_items WHERE board_id=? ORDER BY added DESC, rowid DESC", arrayOf(boardId.toString())).use { c ->
