@@ -2,11 +2,14 @@ package org.droidmatrix.droidgallery
 
 import android.app.Activity
 import android.Manifest
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -32,6 +35,9 @@ class MainActivity : Activity() {
     private lateinit var boardsView: BoardsView
     private lateinit var accessMessage: TextView
     private var pendingBoardName: String? = null
+    private data class BoardMove(val photo: Uri, val board: Uri)
+    private var pendingBoardMove: BoardMove? = null
+    private var movingPhoto = false
     private var currentTab = 0
     private lateinit var settingsView: GallerySettingsView
     private lateinit var vault: TextView
@@ -43,6 +49,11 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingBoardName = savedInstanceState?.getString("pendingBoardName")
+        val savedPhoto = savedInstanceState?.getString("movePhotoUri")
+        val savedBoard = savedInstanceState?.getString("moveBoardUri")
+        if (savedPhoto != null && savedBoard != null) {
+            pendingBoardMove = BoardMove(Uri.parse(savedPhoto), Uri.parse(savedBoard))
+        }
         currentTab = savedInstanceState?.getInt("currentTab") ?: 0
         trashOpen = Build.VERSION.SDK_INT >= 30 && savedInstanceState?.getBoolean("trashOpen") == true
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
@@ -233,6 +244,8 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("pendingBoardName", pendingBoardName)
+        outState.putString("movePhotoUri", pendingBoardMove?.photo?.toString())
+        outState.putString("moveBoardUri", pendingBoardMove?.board?.toString())
         outState.putInt("currentTab", currentTab)
         outState.putBoolean("trashOpen", trashOpen)
     }
@@ -276,9 +289,10 @@ class MainActivity : Activity() {
                 refreshTrash(showLoading = false)
             }
             202 -> {
-                boardMessage(if (resultCode == RESULT_OK) "Photo moved" else "Copy saved. Original kept.")
-                if (resultCode == RESULT_OK) closeViewer()
-                gallery.reload()
+                val move = pendingBoardMove
+                pendingBoardMove = null
+                if (resultCode == RESULT_OK && move != null) completeBoardMove(move)
+                else if (move != null) boardMessage("Move canceled")
             }
         }
     }
@@ -287,6 +301,11 @@ class MainActivity : Activity() {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
 
     private fun addPhotoToBoard(uri: Uri) {
+        if (Build.VERSION.SDK_INT < 30) {
+            boardMessage("Moving photos into a board requires Android 11 or newer.")
+            return
+        }
+        if (movingPhoto || pendingBoardMove != null) return
         if (!boardStore.hasAccess()) { requestBoardStorage(null); return }
         val boards = try { boardStore.boards() } catch (_: Exception) {
             boardMessage("Could not read the boards folder.")
@@ -296,43 +315,64 @@ class MainActivity : Activity() {
             FancyDialog.show(this, "No boards yet", "Create a board first from the Boards tab.", actions = listOf("OK" to { it.dismiss() }))
             return
         }
-        FancyDialog.show(this, "Add to board", actions = boards.map { board ->
+        FancyDialog.show(this, "Move to board", actions = boards.map { board ->
             board.name to { dialog: android.app.AlertDialog ->
                 dialog.dismiss()
-                chooseBoardTransfer(board, uri)
+                FancyDialog.show(this, board.name, actions = listOf(
+                    "Move photo" to { confirm -> confirm.dismiss(); requestBoardMove(board, uri) },
+                    "Cancel" to { it.dismiss() }
+                ))
             }
         } + listOf("Cancel" to { dialog: android.app.AlertDialog -> dialog.dismiss() }))
     }
 
-    private fun chooseBoardTransfer(board: BoardsStore.Board, source: Uri) {
-        val actions = mutableListOf<Pair<String, (android.app.AlertDialog) -> Unit>>()
-        actions += "Copy photo" to { dialog -> dialog.dismiss(); transferPhoto(board, source, false) }
-        if (Build.VERSION.SDK_INT >= 30 && source.authority == "media") {
-            actions += "Move photo" to { dialog -> dialog.dismiss(); transferPhoto(board, source, true) }
+    private fun requestBoardMove(board: BoardsStore.Board, source: Uri) {
+        if (Build.VERSION.SDK_INT < 30 || pendingBoardMove != null || movingPhoto) return
+        try {
+            val media = if (source.authority == MediaStore.AUTHORITY) source
+                else MediaStore.getMediaUri(this, source) ?: error("Android could not find this photo.")
+            val path = boardStore.boardPath(board.id)
+            val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.VOLUME_NAME)
+            val photo = checkNotNull(contentResolver.query(media, columns, null, null, null)).use { cursor ->
+                check(cursor.moveToFirst()) { "Android could not find this photo." }
+                val volume = cursor.getString(2)
+                check(volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) { "This photo is on a different storage volume." }
+                if (cursor.getString(1) == path) {
+                    boardMessage("This photo is already in ${board.name}.")
+                    return
+                }
+                ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), cursor.getLong(0))
+            }
+            val move = BoardMove(photo, board.id)
+            val request = MediaStore.createWriteRequest(contentResolver, listOf(photo))
+            pendingBoardMove = move
+            startIntentSenderForResult(request.intentSender, 202, null, 0, 0, 0)
+        } catch (error: Exception) {
+            pendingBoardMove = null
+            boardMessage(error.message ?: "Could not prepare this photo to move.")
         }
-        actions += "Cancel" to { it.dismiss() }
-        FancyDialog.show(this, board.name, actions = actions)
     }
 
-    private var boardTransferRunning = false
-
-    private fun transferPhoto(board: BoardsStore.Board, source: Uri, move: Boolean) {
-        if (boardTransferRunning) return
-        boardTransferRunning = true
+    private fun completeBoardMove(move: BoardMove) {
+        if (movingPhoto || Build.VERSION.SDK_INT < 30) return
+        movingPhoto = true
         Thread {
-            val copy = runCatching { boardStore.copyPhoto(board.id, source) }
-            runOnUiThread {
-                boardTransferRunning = false
-                if (isDestroyed || isFinishing) return@runOnUiThread
-                if (copy.isFailure) { boardMessage("Could not copy the photo."); return@runOnUiThread }
-                gallery.reload()
-                if (currentTab == 1) boardsView.refresh()
-                if (move && Build.VERSION.SDK_INT >= 30) {
-                    try {
-                        val request = android.provider.MediaStore.createDeleteRequest(contentResolver, listOf(source))
-                        startIntentSenderForResult(request.intentSender, 202, null, 0, 0, 0)
-                    } catch (_: Exception) { boardMessage("Copy saved. Android could not remove the original.") }
-                } else boardMessage("Photo copied to ${board.name}")
+            val moved = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, boardStore.boardPath(move.board))
+                }
+                check(contentResolver.update(move.photo, values, null, null) == 1)
+            }
+            ui {
+                movingPhoto = false
+                if (moved.isSuccess) {
+                    closeViewer()
+                    gallery.reload()
+                    boardMessage("Photo moved")
+                } else {
+                    boardMessage("Could not move this photo.")
+                }
             }
         }.start()
     }

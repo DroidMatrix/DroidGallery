@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
-import android.provider.OpenableColumns
 
 /** Board names and membership come directly from shared storage. */
 class BoardsStore(context: Context) {
@@ -91,25 +90,10 @@ class BoardsStore(context: Context) {
         check(DocumentsContract.deleteDocument(resolver, id)) { "Could not delete the folder." }
     }
 
-    fun copyPhoto(board: Uri, source: Uri): Uri {
-        val mime = resolver.getType(source)?.takeIf { it.startsWith("image/") }
-            ?: error("Could not identify the source image.")
-        val name = resolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Photo"
-        val target = checkNotNull(DocumentsContract.createDocument(resolver, board, mime, name))
-        try {
-            checkNotNull(resolver.openInputStream(source)).use { input ->
-                checkNotNull(resolver.openOutputStream(target)).use { output ->
-                    check(input.copyTo(output) > 0) { "The source image is empty." }
-                }
-            }
-            return target
-        } catch (failure: Exception) {
-            try { DocumentsContract.deleteDocument(resolver, target) } catch (cleanup: Exception) {
-                failure.addSuppressed(cleanup)
-            }
-            throw failure
-        }
+    fun boardPath(board: Uri): String {
+        val entry = children(root()).firstOrNull { it.uri == board && it.mime == Document.MIME_TYPE_DIR }
+            ?: error("The board folder is unavailable.")
+        return "DCIM/DroidGallery/Boards/${entry.name}/"
     }
 
     fun members(id: Uri): List<Uri> = children(id)
