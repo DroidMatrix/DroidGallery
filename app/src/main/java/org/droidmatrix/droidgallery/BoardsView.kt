@@ -46,15 +46,36 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
     fun goBack() { boardId = null; render() }
     fun adjacent(uri: Uri, direction: Int): Uri? { val list = boardId?.let { store.members(it) } ?: return null; val index = list.indexOf(uri); return if (index >= 0) list.getOrNull(index + direction) else null }
     private fun promptCreate() {
-        val input = EditText(context).apply { hint = "Board name"; setSingleLine(); filters = arrayOf(android.text.InputFilter.LengthFilter(80)) }
-        val dialog = AlertDialog.Builder(context).setTitle("Create board").setView(input).setNegativeButton("Cancel", null).setPositiveButton("Create", null).create()
-        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val input = EditText(context).apply {
+            hint = "Board name"; setSingleLine(); textSize = 16f
+            setPadding(dp(16), 0, dp(16), 0)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(80))
+            background = rounded(0xfff0edeb.toInt(), 14)
+        }
+        val content = LinearLayout(context).apply {
+            orientation = VERTICAL; setPadding(dp(24), dp(24), dp(24), dp(16))
+            background = rounded(0xfffffaf7.toInt(), 28)
+        }
+        val title = TextView(context).apply { text = "Create board"; textSize = 21f; gravity = Gravity.CENTER; setTextColor(Color.BLACK); setTypeface(null, Typeface.BOLD) }
+        val submit = TextView(context).apply { text = "Create board"; textSize = 16f; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = rounded(Color.BLACK, 25) }
+        val cancel = TextView(context).apply { text = "Cancel"; textSize = 15f; gravity = Gravity.CENTER; setTextColor(Color.DKGRAY) }
+        content.addView(title, LayoutParams(-1, dp(32)))
+        content.addView(input, LayoutParams(-1, dp(52)).apply { topMargin = dp(18) })
+        content.addView(submit, LayoutParams(-1, dp(50)).apply { topMargin = dp(18) })
+        content.addView(cancel, LayoutParams(-1, dp(48)))
+        val dialog = AlertDialog.Builder(context).setView(content).create()
+        submit.setOnClickListener {
             val name = input.text.toString().trim()
             if (name.isEmpty()) { input.error = "Enter a name"; return@setOnClickListener }
             try { store.create(name); dialog.dismiss(); boardId = null; search.text.clear(); render() }
             catch (_: android.database.sqlite.SQLiteConstraintException) { input.error = "A board with this name already exists" }
-        } }
+        }
+        cancel.setOnClickListener { dialog.dismiss() }
+        dialog.setOnDismissListener { create.animate().rotation(0f).setDuration(220).start() }
+        create.animate().rotation(45f).setDuration(220).start()
         dialog.show()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setLayout(resources.displayMetrics.widthPixels - dp(64), -2)
     }
     private fun cover(uri: Uri, image: ImageView, token: Int) {
         worker.execute {

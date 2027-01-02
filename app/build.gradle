@@ -8,7 +8,7 @@ def signingReady = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].eve
 android {
     namespace 'org.droidmatrix.droidgallery'
     compileSdk 35
-    defaultConfig { applicationId 'org.droidmatrix.droidgallery'; minSdk 26; targetSdk 35; versionCode 13; versionName '0.1.0-alpha.13' }
+    defaultConfig { applicationId 'org.droidmatrix.droidgallery'; minSdk 26; targetSdk 35; versionCode 14; versionName '0.1.0-alpha.14' }
     signingConfigs { release { if (signingReady) { storeFile file(signingValues.getProperty('storeFile')); storePassword signingValues.getProperty('storePassword'); keyAlias signingValues.getProperty('keyAlias'); keyPassword signingValues.getProperty('keyPassword') } } }
     buildTypes { release { signingConfig signingConfigs.release; minifyEnabled false } }
     buildFeatures { buildConfig true }
