@@ -7,6 +7,9 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.media.MediaScannerConnection
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
@@ -53,6 +56,7 @@ class MainActivity : Activity() {
     private var trashView: TrashView? = null
     private var trashOpen = false
     private var pendingTrashMove: Uri? = null
+    private var resolvingTrashMove = false
     private var viewer: FrameLayout? = null
     private var videoLightStatus = false
     private var videoLightNavigation = false
@@ -408,24 +412,84 @@ class MainActivity : Activity() {
     }
 
     private fun movePhotoToTrash(uri: Uri) {
-        if (Build.VERSION.SDK_INT < 30) return
+        if (Build.VERSION.SDK_INT < 30 || resolvingTrashMove || pendingTrashMove != null) return
         val video = contentResolver.getType(uri)?.startsWith("video/") == true
         val item = if (video) "video" else "photo"
         confirmManagedAction(canManageMedia(video), "Move to Trash?", "You can restore this $item from Settings → Trash.", "Move to Trash") {
-            try {
-                val media = if (uri.authority == MediaStore.AUTHORITY) uri else MediaStore.getMediaUri(this, uri)
-                if (media == null) {
-                    boardMessage("Android could not find this $item in shared media.")
-                } else {
-                    val request = MediaStore.createTrashRequest(contentResolver, listOf(media), true)
-                    pendingTrashMove = media
-                    startIntentSenderForResult(request.intentSender, 203, null, 0, 0, 0)
+            if (uri.authority == MediaStore.AUTHORITY) {
+                launchTrashMove(uri, item)
+            } else {
+                resolvingTrashMove = true
+                resolveBoardTrashUri(uri, video) { media ->
+                    resolvingTrashMove = false
+                    if (isFinishing || isDestroyed) return@resolveBoardTrashUri
+                    if (media == null) {
+                        boardMessage("Android couldn’t index this $item for Trash. The file is still in the board.")
+                    } else {
+                        launchTrashMove(media, item)
+                    }
                 }
-            } catch (_: Exception) {
-                pendingTrashMove = null
-                boardMessage("Could not move this $item to Trash.")
             }
         }
+    }
+
+    private fun launchTrashMove(media: Uri, item: String) {
+        try {
+            val request = MediaStore.createTrashRequest(contentResolver, listOf(media), true)
+            pendingTrashMove = media
+            startIntentSenderForResult(request.intentSender, 203, null, 0, 0, 0)
+        } catch (error: Exception) {
+            pendingTrashMove = null
+            android.util.Log.w("DroidGallery", "Could not start the Trash request", error)
+            boardMessage("Could not move this $item to Trash.")
+        }
+    }
+
+    private fun resolveBoardTrashUri(document: Uri, video: Boolean, onResolved: (Uri?) -> Unit) {
+        Thread {
+            val boardFile = runCatching {
+                check(document.authority == "com.android.externalstorage.documents")
+                val id = DocumentsContract.getDocumentId(document)
+                val prefix = "primary:DCIM/DroidGallery/Boards/"
+                check(id.startsWith(prefix))
+                val path = id.removePrefix("primary:")
+                check(path.split('/').none { it.isEmpty() || it == "." || it == ".." })
+                path
+            }.getOrNull()
+            if (boardFile == null) {
+                ui { onResolved(null) }
+                return@Thread
+            }
+
+            val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+            val collection = if (video) MediaStore.Video.Media.getContentUri(volume)
+                else MediaStore.Images.Media.getContentUri(volume)
+            fun indexedUri(): Uri? = runCatching {
+                val columns = arrayOf(MediaStore.MediaColumns._ID)
+                val filter = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
+                val args = arrayOf(boardFile.substringBeforeLast('/') + "/", boardFile.substringAfterLast('/'))
+                contentResolver.query(collection, columns, filter, args, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null
+                }
+            }.getOrNull()
+
+            val existing = indexedUri()
+            if (existing != null) {
+                ui { onResolved(existing) }
+            } else {
+                // Files copied directly into a board can be visible before MediaStore indexes them.
+                @Suppress("DEPRECATION")
+                val path = File(Environment.getExternalStorageDirectory(), boardFile).absolutePath
+                try {
+                    MediaScannerConnection.scanFile(applicationContext, arrayOf(path), null) { _, _ ->
+                        val indexed = indexedUri()
+                        ui { onResolved(indexed) }
+                    }
+                } catch (_: Exception) {
+                    ui { onResolved(null) }
+                }
+            }
+        }.start()
     }
 
     private fun handleTrashSelection(photos: List<Uri>, permanent: Boolean) {
