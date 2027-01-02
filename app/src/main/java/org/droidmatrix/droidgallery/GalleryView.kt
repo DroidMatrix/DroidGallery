@@ -78,6 +78,8 @@ class GalleryView(
     private var anchor: Row.Tile? = null
     private var anchorTop = 0
     private val picker = LinearLayout(context)
+    private val indicator = View(context)
+    private val pickerFrame = FrameLayout(context)
     private val modeButtons = mutableListOf<TextView>()
     private val breadcrumb = TextView(context)
     private val grid: RecyclerView = object : RecyclerView(context) {
@@ -102,14 +104,37 @@ class GalleryView(
                 swiping = true
             }
             if (swiping) {
+                if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                    val delta = event.x - swipeX
+                    val allowed = (delta < 0 && mode.ordinal < Mode.entries.lastIndex) ||
+                        (delta > 0 && mode.ordinal > 0)
+                    translationX = if (allowed) delta.coerceIn(-width.toFloat(), width.toFloat()) else delta * .18f
+                    val progress = if (allowed) (delta / width.coerceAtLeast(1)).coerceIn(-1f, 1f) else 0f
+                    moveIndicator(mode.ordinal - progress, false)
+                }
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                     val delta = event.x - swipeX
                     if (kotlin.math.abs(delta) > dp(60)) {
                         val next = (mode.ordinal + if (delta < 0) 1 else -1).coerceIn(0, Mode.entries.lastIndex)
-                        changeMode(Mode.entries[next])
+                        if (next != mode.ordinal) {
+                            val direction = if (delta < 0) -1f else 1f
+                            animate().translationX(direction * width).setDuration(110).withEndAction {
+                                changeMode(Mode.entries[next])
+                                translationX = -direction * width
+                                animate().translationX(0f).setDuration(220).start()
+                            }.start()
+                        } else {
+                            animate().translationX(0f).setDuration(180).start()
+                            moveIndicator(mode.ordinal.toFloat(), true)
+                        }
+                    } else {
+                        animate().translationX(0f).setDuration(180).start()
+                        moveIndicator(mode.ordinal.toFloat(), true)
                     }
                     swiping = false
-                } else if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                } else if (event.actionMasked == MotionEvent.ACTION_CANCEL || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                    animate().translationX(0f).setDuration(180).start()
+                    moveIndicator(mode.ordinal.toFloat(), true)
                     swiping = false
                 }
                 return true
@@ -187,7 +212,13 @@ class GalleryView(
                 elevation = dp(8).toFloat()
             }
             picker.gravity = Gravity.CENTER_VERTICAL
-            picker.background = pillBackground(0xff252526.toInt())
+            pickerFrame.background = pillBackground(0xff252526.toInt())
+            indicator.background = pillBackground(0xfffaf7f3.toInt())
+            pickerFrame.addView(indicator)
+            pickerFrame.addView(picker, LayoutParams(-1, -1))
+            pickerFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                moveIndicator(mode.ordinal.toFloat(), false)
+            }
             picker.setPadding(dp(3), dp(3), dp(3), dp(3))
             Mode.entries.forEach { choice ->
                 val tab = TextView(context).apply {
@@ -201,7 +232,7 @@ class GalleryView(
                 modeButtons.add(tab)
                 picker.addView(tab, LinearLayout.LayoutParams(0, dp(48), 1f))
             }
-            panel.addView(picker, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
+            panel.addView(pickerFrame, LinearLayout.LayoutParams(-1, dp(54)).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
             breadcrumb.apply {
                 textSize = 13f
                 gravity = Gravity.CENTER_VERTICAL
@@ -225,6 +256,21 @@ class GalleryView(
     private fun dp(n: Int) = (resources.displayMetrics.density * n + .5f).toInt()
     private fun pillBackground(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(24).toFloat() }
 
+    private fun moveIndicator(position: Float, animate: Boolean) {
+        val width = (pickerFrame.width - dp(6)).coerceAtLeast(0) / Mode.entries.size
+        if (width == 0) return
+        val params = indicator.layoutParams
+        if (params.width != width || params.height != dp(48)) {
+            params.width = width
+            params.height = dp(48)
+            indicator.layoutParams = params
+        }
+        indicator.y = dp(3).toFloat()
+        val target = dp(3) + width * position.coerceIn(0f, Mode.entries.lastIndex.toFloat())
+        indicator.animate().cancel()
+        if (animate) indicator.animate().x(target).setDuration(220).start() else indicator.x = target
+    }
+
     private fun changeMode(next: Mode, period: LocalDate? = null) {
         if (next == mode && period == scope) return
         mode = next
@@ -247,8 +293,9 @@ class GalleryView(
             val active = Mode.entries[index] == mode
             tab.isSelected = active
             tab.setTextColor(if (active) 0xff181819.toInt() else Color.WHITE)
-            tab.background = pillBackground(if (active) 0xfffaf7f3.toInt() else Color.TRANSPARENT)
+            tab.background = null
         }
+        moveIndicator(mode.ordinal.toFloat(), true)
         val period = scope
         breadcrumb.visibility = if (period == null) View.GONE else View.VISIBLE
         if (homeTimeline) grid.setPadding(grid.paddingLeft, dp(if (period == null) 76 else 112), grid.paddingRight, grid.paddingBottom)
