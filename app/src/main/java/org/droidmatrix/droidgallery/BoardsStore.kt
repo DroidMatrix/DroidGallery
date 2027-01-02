@@ -9,6 +9,7 @@ import android.provider.DocumentsContract.Document
 /** Board names and membership come directly from shared storage. */
 class BoardsStore(context: Context) {
     private val resolver = context.contentResolver
+    private val trashedMediaName = Regex("""[.]trashed-\d+-.+""")
     private val preferences = context.getSharedPreferences("board_folder", Context.MODE_PRIVATE)
 
     data class Board(val id: Uri, val name: String, val count: Int, val covers: List<Uri>)
@@ -64,8 +65,17 @@ class BoardsStore(context: Context) {
     }
 
     fun create(name: String) = with(root()) {
-        checkName(name, this)
-        folder(this, name)
+        validateName(name)
+        val existing = children(this).firstOrNull {
+            it.mime == Document.MIME_TYPE_DIR && it.name.equals(name, ignoreCase = true)
+        }
+        if (existing != null && isRemoved(existing.uri) && children(existing.uri).all(::canRemoveBoardWith)) {
+            markRemoved(existing.uri, false)
+            existing.uri
+        } else {
+            checkName(name, this)
+            folder(this, name)
+        }
     }
 
     fun rename(id: Uri, name: String) {
@@ -85,9 +95,34 @@ class BoardsStore(context: Context) {
         if (children(parent).any { it.uri != except && it.name.equals(name, ignoreCase = true) }) throw NameConflict()
     }
 
-    fun delete(id: Uri) {
-        check(children(id).isEmpty()) { "Empty the folder in Files before deleting this board." }
+    private fun isMediaMarker(entry: Entry) =
+        entry.name == ".nomedia" && entry.mime != Document.MIME_TYPE_DIR
+
+    private fun isTrashedMedia(entry: Entry) =
+        entry.mime != Document.MIME_TYPE_DIR && trashedMediaName.matches(entry.name)
+
+    private fun canRemoveBoardWith(entry: Entry) = isMediaMarker(entry) || isTrashedMedia(entry)
+
+    private fun isRemoved(id: Uri) = preferences.getBoolean("removed:$id", false)
+
+    private fun markRemoved(id: Uri, removed: Boolean) {
+        val key = "removed:$id"
+        preferences.edit().apply { if (removed) putBoolean(key, true) else remove(key) }.apply()
+    }
+
+    fun delete(id: Uri): Boolean {
+        val contents = children(id)
+        val blockers = contents.filterNot(::canRemoveBoardWith)
+        check(blockers.isEmpty()) {
+            "This folder contains files or subfolders that Boards doesn’t show. Move them in Files before deleting the board."
+        }
+        if (contents.any(::isTrashedMedia)) {
+            markRemoved(id, true)
+            return false
+        }
         check(DocumentsContract.deleteDocument(resolver, id)) { "Could not delete the folder." }
+        markRemoved(id, false)
+        return true
     }
 
     fun boardPath(board: Uri): String {
@@ -98,7 +133,9 @@ class BoardsStore(context: Context) {
 
     data class Member(val uri: Uri, val video: Boolean)
 
-    fun members(id: Uri): List<Member> = children(id)
+    fun members(id: Uri): List<Member> = mediaMembers(children(id))
+
+    private fun mediaMembers(entries: List<Entry>): List<Member> = entries
         .filter { (it.mime.startsWith("image/") || it.mime.startsWith("video/")) && !it.name.startsWith('.') }
         .sortedByDescending { it.modified }
         .map { Member(it.uri, it.mime.startsWith("video/")) }
@@ -107,8 +144,17 @@ class BoardsStore(context: Context) {
         if (!hasAccess()) return emptyList()
         return children(root()).filter {
             it.mime == Document.MIME_TYPE_DIR && it.name.contains(filter, ignoreCase = true)
-        }.sortedBy { it.name.lowercase() }.map {
-            val media = members(it.uri)
+        }.sortedBy { it.name.lowercase() }.mapNotNull {
+            val contents = children(it.uri)
+            if (isRemoved(it.uri)) {
+                if (contents.all(::canRemoveBoardWith)) {
+                    // Keep the original folder available for Android to restore trashed items.
+                    if (contents.none(::isTrashedMedia)) runCatching { delete(it.uri) }
+                    return@mapNotNull null
+                }
+                markRemoved(it.uri, false)
+            }
+            val media = mediaMembers(contents)
             Board(it.uri, it.name, media.size, media.take(3).map(Member::uri))
         }
     }

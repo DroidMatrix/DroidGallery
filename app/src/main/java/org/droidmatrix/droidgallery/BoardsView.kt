@@ -114,7 +114,13 @@ class BoardsView(
             "Delete" to { d -> d.dismiss(); FancyDialog.show(context, "Delete board?", "You can delete an empty board folder.", actions = listOf(
                 "Delete board" to { confirm ->
                     confirm.dismiss()
-                    try { store.delete(board.id); render() }
+                    try {
+                        val folderDeleted = store.delete(board.id)
+                        render()
+                        if (!folderDeleted) {
+                            Toast.makeText(context, "Board removed. Trashed items can still be restored.", Toast.LENGTH_LONG).show()
+                        }
+                    }
                     catch (error: Exception) { Toast.makeText(context, error.message ?: "Could not delete board", Toast.LENGTH_LONG).show() }
                 },
                 "Cancel" to { confirm -> confirm.dismiss() }
