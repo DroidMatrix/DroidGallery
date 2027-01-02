@@ -11,7 +11,6 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
-import android.widget.LinearLayout
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.content.FileProvider
@@ -34,13 +33,15 @@ class MainActivity : Activity() {
     private lateinit var accessMessage: TextView
     private var pendingBoardName: String? = null
     private var currentTab = 0
-    private var requestedMedia = false
+    private lateinit var settingsView: GallerySettingsView
+    private lateinit var vault: TextView
     private var viewer: PhotoViewer? = null
     private lateinit var bar: BottomBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingBoardName = savedInstanceState?.getString("pendingBoardName")
+        currentTab = savedInstanceState?.getInt("currentTab") ?: 0
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
         val root = FrameLayout(this)
         boardStore = BoardsStore(this)
@@ -59,38 +60,22 @@ class MainActivity : Activity() {
         gallery = GalleryView(this) { uri, video -> openMedia(uri, video, false) }
         root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         accessMessage = TextView(this).apply {
-            text = "Allow photo access to see your gallery. Tap to open app settings."
+            text = "Allow photos and videos to see your gallery. Tap to open Settings."
             gravity = Gravity.CENTER; textSize = 15f; setPadding(dp(24), 0, dp(24), 0)
-            setOnClickListener { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+            setOnClickListener { showTab(3) }
         }
         root.addView(accessMessage, FrameLayout.LayoutParams(-1, -1))
-        boardsView = BoardsView(this, boardStore, { gallery.decodePhoto(it) }, ::connectBoardsFolder) { uri -> openMedia(uri, false, true) }
+        boardsView = BoardsView(this, boardStore, { gallery.decodePhoto(it) }, ::requestBoardStorage) { uri -> openMedia(uri, false, true) }
         root.addView(boardsView, FrameLayout.LayoutParams(-1, -1))
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(16), dp(16), dp(16), dp(88)) }
-        val greeting = TextView(this).apply { text = "Hello World"; textSize = 28f; gravity = Gravity.CENTER }
-        status = TextView(this).apply { text = "Alpha • ${BuildConfig.VERSION_NAME}"; gravity = Gravity.CENTER }
-        button = Button(this).apply { text = "Check for updates"; isAllCaps = false }
-        layout.addView(greeting)
-        layout.addView(status)
-        layout.addView(button)
-        root.addView(layout, FrameLayout.LayoutParams(-1, -1))
-        bar = BottomBar(this) { index ->
-            currentTab = index
-            updateHomeVisibility()
-            boardsView.visibility = if (index == 1) View.VISIBLE else View.GONE
-            if (index == 1) boardsView.refresh()
-            layout.visibility = if (index == 0 || index == 1) View.GONE else View.VISIBLE
-            greeting.visibility = if (index == 3 || index == 0) View.GONE else View.VISIBLE
-            greeting.text = "Vault coming soon"
-            status.visibility = if (index == 3) View.VISIBLE else View.GONE
-            button.visibility = if (index == 3) View.VISIBLE else View.GONE
-        }
+        vault = TextView(this).apply { text = "Vault coming soon"; textSize = 28f; gravity = Gravity.CENTER }
+        root.addView(vault, FrameLayout.LayoutParams(-1, -1))
+        settingsView = GallerySettingsView(this, ::manageMediaAccess, ::connectBoardsFolder, ::manageInstallAccess)
+        status = settingsView.updateStatus
+        button = settingsView.updateButton
+        root.addView(settingsView, FrameLayout.LayoutParams(-1, -1))
+        bar = BottomBar(this) { showTab(it, selectBar = false) }
         root.addView(bar, FrameLayout.LayoutParams(-1, dp(60), Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(12)) })
-        status.visibility = View.GONE
-        button.visibility = View.GONE
-        layout.visibility = View.GONE
-        boardsView.visibility = View.GONE
-        updateHomeVisibility()
+        showTab(currentTab)
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -106,12 +91,71 @@ class MainActivity : Activity() {
         if (::gallery.isInitialized) {
             updateHomeVisibility()
             if (hasMediaAccess()) { if (viewer == null) gallery.reload() }
-            else if (!requestedMedia) { requestedMedia = true; requestMediaAccess() }
+            refreshPermissions()
         }
         if (awaitingPermission) {
             awaitingPermission = false
             pendingApk?.let { if (packageManager.canRequestPackageInstalls()) install(it) else status.text = "Allow installs from DroidGallery, then tap Install update." }
         }
+    }
+
+    private fun showTab(index: Int, selectBar: Boolean = true) {
+        currentTab = index
+        if (selectBar) bar.select(index, false)
+        updateHomeVisibility()
+        boardsView.visibility = if (index == 1) View.VISIBLE else View.GONE
+        vault.visibility = if (index == 2) View.VISIBLE else View.GONE
+        settingsView.visibility = if (index == 3) View.VISIBLE else View.GONE
+        if (index == 1) {
+            boardsView.refresh()
+            val draft = pendingBoardName
+            if (draft != null) {
+                pendingBoardName = null
+                boardsView.promptCreate(draft)
+            }
+        }
+        if (index == 3) refreshPermissions()
+    }
+
+    private fun refreshPermissions() {
+        val mediaStatus = when {
+            !hasMediaAccess() -> "Access needed"
+            Build.VERSION.SDK_INT >= 33 &&
+                !(granted(Manifest.permission.READ_MEDIA_IMAGES) && granted(Manifest.permission.READ_MEDIA_VIDEO)) ->
+                "Limited access"
+            else -> "Allowed"
+        }
+        settingsView.showPermissions(mediaStatus, boardStore.hasAccess(), packageManager.canRequestPackageInstalls())
+    }
+
+    private fun manageMediaAccess() {
+        val prefs = getPreferences(MODE_PRIVATE)
+        if (hasMediaAccess() || (prefs.getBoolean("askedMedia", false) &&
+                !mediaPermissions().any(::shouldShowRequestPermissionRationale))) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        } else {
+            prefs.edit().putBoolean("askedMedia", true).apply()
+            requestPermissions(mediaPermissions(), 101)
+        }
+    }
+
+    private fun manageInstallAccess() {
+        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+    }
+
+    private fun requestBoardStorage(name: String?) {
+        FancyDialog.show(this, "Connect board storage", "Allow access to DCIM from Settings.", actions = listOf(
+            "Open Settings" to { dialog ->
+                dialog.dismiss()
+                pendingBoardName = name
+                closeViewer()
+                showTab(3)
+            },
+            "Cancel" to { dialog ->
+                dialog.dismiss()
+                if (name != null) boardsView.promptCreate(name)
+            }
+        ))
     }
 
     private fun closeViewer() {
@@ -128,10 +172,10 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("pendingBoardName", pendingBoardName)
+        outState.putInt("currentTab", currentTab)
     }
 
-    private fun connectBoardsFolder(boardName: String? = null) {
-        pendingBoardName = boardName
+    private fun connectBoardsFolder() {
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
                 android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:DCIM"))
@@ -143,21 +187,21 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
-            201 -> {
-                val name = pendingBoardName
-                pendingBoardName = null
-                if (resultCode == RESULT_OK && data != null) {
-                    try {
-                        boardStore.connect(checkNotNull(data.data), data.flags)
-                        if (name == null) boardsView.refresh() else {
-                            boardsView.createBoard(name)
-                            boardMessage("Board created")
-                        }
-                    } catch (error: Exception) {
-                        boardMessage(error.message ?: "Could not set up the board folder.")
-                        if (name != null) boardsView.promptCreate(name)
+            201 -> if (resultCode == RESULT_OK && data != null) {
+                try {
+                    boardStore.connect(checkNotNull(data.data), data.flags)
+                    refreshPermissions()
+                    val name = pendingBoardName
+                    if (name != null) {
+                        boardsView.createBoard(name)
+                        pendingBoardName = null
+                        showTab(1)
+                        boardMessage("Board created")
                     }
-                } else if (name != null) boardsView.promptCreate(name)
+                } catch (error: Exception) {
+                    boardMessage(error.message ?: "Could not set up the board folder.")
+                    if (boardStore.hasAccess() && pendingBoardName != null) showTab(1)
+                }
             }
             202 -> {
                 boardMessage(if (resultCode == RESULT_OK) "Photo moved" else "Copy saved. Original kept.")
@@ -171,7 +215,7 @@ class MainActivity : Activity() {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
 
     private fun addPhotoToBoard(uri: Uri) {
-        if (!boardStore.hasAccess()) { connectBoardsFolder(); return }
+        if (!boardStore.hasAccess()) { requestBoardStorage(null); return }
         val boards = try { boardStore.boards() } catch (_: Exception) {
             boardMessage("Could not read the boards folder.")
             return
@@ -221,22 +265,20 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
     private fun hasMediaAccess(): Boolean {
-        fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
         return if (Build.VERSION.SDK_INT >= 34) granted(Manifest.permission.READ_MEDIA_IMAGES) || granted(Manifest.permission.READ_MEDIA_VIDEO) || granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
         else if (Build.VERSION.SDK_INT >= 33) granted(Manifest.permission.READ_MEDIA_IMAGES) || granted(Manifest.permission.READ_MEDIA_VIDEO)
         else granted(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
-    private fun requestMediaAccess() {
-        val permissions = if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    private fun mediaPermissions(): Array<String> = if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
             else if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
             else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-        requestPermissions(permissions, 101)
-    }
     @Deprecated("Android permission callback")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 101) { updateHomeVisibility(); if (hasMediaAccess()) gallery.reload() }
+        if (requestCode == 101) { updateHomeVisibility(); refreshPermissions(); if (hasMediaAccess()) gallery.reload() }
     }
     private fun updateHomeVisibility() {
         val access = hasMediaAccess()
@@ -318,7 +360,7 @@ class MainActivity : Activity() {
         if (!packageManager.canRequestPackageInstalls()) {
             awaitingPermission = true
             status.text = "Allow DroidGallery to install updates."
-            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            manageInstallAccess()
             return
         }
         val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
