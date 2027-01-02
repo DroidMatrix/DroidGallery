@@ -621,12 +621,28 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             action?.let { handler -> setOnClickListener { handler() } }
         }
+        fun actionLabel(value: String, icon: Int, color: Int, action: () -> Unit) =
+            label(value, color, action).apply {
+                gravity = Gravity.CENTER
+                textSize = 12f
+                val size = (22 * resources.displayMetrics.density).toInt()
+                val drawable = getDrawable(icon)?.mutate()?.apply {
+                    setTint(color)
+                    setBounds(0, 0, size, size)
+                }
+                setCompoundDrawables(null, drawable, null, null)
+                val inset = (6 * resources.displayMetrics.density).toInt()
+                setPadding(0, inset, 0, inset)
+            }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(0xfff7f7f7.toInt())
         }
         selectionCount = label("", Color.BLACK)
-        header.addView(label("Cancel", Color.BLACK, ::endSelection), LinearLayout.LayoutParams(0, -1, 1f))
+        header.addView(label("×", Color.BLACK, ::endSelection).apply {
+            textSize = 28f
+            contentDescription = "Cancel"
+        }, LinearLayout.LayoutParams(0, -1, 1f))
         header.addView(selectionCount, LinearLayout.LayoutParams(0, -1, 1f))
         header.addView(label("Select all", Color.BLACK) {
             selection?.addAll(gallery.selectableMedia())
@@ -643,14 +659,22 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         if (Build.VERSION.SDK_INT >= 30) {
-            selectionBar.addView(label("Board", Color.WHITE) {
+            selectionBar.addView(actionLabel("Board", R.drawable.ic_folder, Color.WHITE) {
                 val items = selection.orEmpty().toList()
                 items.firstOrNull()?.let { openBoardPicker(it, items) }
             }, LinearLayout.LayoutParams(0, -1, 1f))
         }
-        selectionBar.addView(label("Share", Color.WHITE, ::shareSelection), LinearLayout.LayoutParams(0, -1, 1f))
+        selectionBar.addView(actionLabel("Share", R.drawable.ic_share_2, Color.WHITE, ::shareSelection), LinearLayout.LayoutParams(0, -1, 1f))
         if (Build.VERSION.SDK_INT >= 30) {
-            selectionBar.addView(label("Trash", Color.WHITE, ::trashSelection), LinearLayout.LayoutParams(0, -1, 1f))
+            selectionBar.addView(actionLabel("Trash", R.drawable.ic_trash, 0xffffa399.toInt(), ::trashSelection).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = height / 2f
+                    setColor(0xff472f30.toInt())
+                }
+            }, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                val inset = (4 * resources.displayMetrics.density).toInt()
+                setMargins(0, inset, inset, inset)
+            })
         }
         root.addView(selectionBar, FrameLayout.LayoutParams(-1, height, Gravity.BOTTOM).apply {
             setMargins(margin, 0, margin, bottom)

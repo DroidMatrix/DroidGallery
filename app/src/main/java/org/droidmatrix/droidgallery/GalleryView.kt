@@ -86,6 +86,7 @@ class GalleryView(
     private val breadcrumb = TextView(context)
     private var selectionHeader: View? = null
     private var homeSelection: Set<Uri>? = null
+    private val selectionAccent = 0xff6943e7.toInt()
 
     fun installSelectionHeader(header: View) {
         val panel = pickerFrame.parent as LinearLayout
@@ -98,9 +99,17 @@ class GalleryView(
 
     fun setHomeSelection(selection: Set<Uri>?) {
         val old = homeSelection
+        val changingMode = (old == null) != (selection == null)
+        val atStart = changingMode && !grid.canScrollVertically(-1)
         homeSelection = selection
         selectionHeader?.visibility = if (selection == null) View.GONE else View.VISIBLE
         updateHomePadding()
+        if (atStart && rows.isNotEmpty()) {
+            (grid.layoutManager as StaggeredGridLayoutManager).scrollToPositionWithOffset(0, 0)
+        }
+        indicator.background = pillBackground(if (selection == null) 0xfffaf7f3.toInt() else selectionAccent)
+        updateModeText(mode.ordinal.toFloat())
+        grid.invalidate()
         rows.forEachIndexed { index, row ->
             if (row is Row.Tile && row.period == null &&
                 ((old == null) != (selection == null) || (row.item.uri in old.orEmpty()) != (row.item.uri in selection.orEmpty()))) {
@@ -114,6 +123,13 @@ class GalleryView(
         grid.setPadding(grid.paddingLeft, dp(top), grid.paddingRight, grid.paddingBottom)
     }
     private val grid: RecyclerView = object : RecyclerView(context) {
+        override fun dispatchDraw(canvas: android.graphics.Canvas) {
+            val saved = canvas.save()
+            if (homeSelection != null) canvas.clipRect(0, paddingTop, width, height)
+            super.dispatchDraw(canvas)
+            canvas.restoreToCount(saved)
+        }
+
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (!homeTimeline) return super.dispatchTouchEvent(event)
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -351,7 +367,7 @@ class GalleryView(
     private fun updateModeText(position: Float) {
         val active = kotlin.math.round(position).toInt().coerceIn(0, Mode.entries.lastIndex)
         modeButtons.forEachIndexed { index, tab ->
-            tab.setTextColor(if (index == active) 0xff181819.toInt() else Color.WHITE)
+            tab.setTextColor(if (index == active && homeSelection == null) 0xff181819.toInt() else Color.WHITE)
         }
     }
 
@@ -376,7 +392,7 @@ class GalleryView(
         modeButtons.forEachIndexed { index, tab ->
             val active = Mode.entries[index] == mode
             tab.isSelected = active
-            tab.setTextColor(if (active) 0xff181819.toInt() else Color.WHITE)
+            tab.setTextColor(if (active && homeSelection == null) 0xff181819.toInt() else Color.WHITE)
             tab.background = null
         }
         moveIndicator(mode.ordinal.toFloat(), true)
@@ -802,11 +818,16 @@ class GalleryView(
                 visibility = View.GONE
             }
             val age = pill("", Color.WHITE, 0xe6181819.toInt())
-            val check = pill("✓", Color.BLACK, 0xfffaf7f3.toInt())
+            val check = pill("✓", Color.WHITE, selectionAccent).apply {
+                textSize = 17f
+                typeface = Typeface.DEFAULT_BOLD
+                includeFontPadding = false
+                setPadding(0, 0, 0, 0)
+            }
             cell.addView(age, LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
                 topMargin = p * 2; marginStart = p * 2
             })
-            cell.addView(check, LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            cell.addView(check, LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.END).apply {
                 topMargin = p * 2; marginEnd = p * 2
             })
             return Holder(cell, image, badge, age, check)
@@ -838,12 +859,22 @@ class GalleryView(
             holder.badge.visibility = if (item.video && tile.period == null) View.VISIBLE else View.GONE
             val trash = item.trash
             val selecting = homeSelection != null && tile.period == null
-            val selected = item.uri in selectedTrash || item.uri in homeSelection.orEmpty()
+            val selected = item.uri in selectedTrash || (selecting && item.uri in homeSelection.orEmpty())
             holder.cell.isSelected = selected
             holder.cell.contentDescription = tile.caption ?: trash?.let { "${it.name}, ${it.age}" + if (selected) ", selected" else "" }
             holder.age.text = tile.caption ?: trash?.age
             holder.age.visibility = if (trash == null && tile.caption == null) View.GONE else View.VISIBLE
-            holder.check.text = if (selected) "✓" else "○"
+            holder.image.foreground = if (selecting && selected) GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(0x196943e7)
+                setStroke(dp(3), selectionAccent)
+            } else null
+            holder.check.text = if (selected) "✓" else ""
+            holder.check.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (selected) selectionAccent else 0x59000000)
+                if (!selected) setStroke(dp(2), Color.WHITE)
+            }
             holder.check.visibility = if (selected || selecting) View.VISIBLE else View.GONE
             holder.image.contentDescription = if (trash != null) null else if (item.video) "Video thumbnail" else "Photo thumbnail"
             val cached = cache.get(key)
