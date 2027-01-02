@@ -58,6 +58,7 @@ class PhotoQuickActions private constructor(
     private val actions = PhotoQuickAction.entries
     private val scrim = View(context).apply { setBackgroundColor(0x99000000.toInt()); alpha = 0f }
     private val card = ImageView(context).apply {
+        alpha = 0f
         scaleType = image.scaleType
         setImageDrawable(image.drawable?.constantState?.newDrawable(resources)?.mutate())
         background = rounded(0xffe8e8e8.toInt(), 14)
@@ -66,6 +67,8 @@ class PhotoQuickActions private constructor(
     }
     private val buttons = actions.map { action ->
         ImageView(context).apply {
+            alpha = 0f
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = action.label
             isFocusable = true
             setImageResource(action.icon)
@@ -84,6 +87,7 @@ class PhotoQuickActions private constructor(
     }
     private var selection = -1
     private var ending = false
+    private var positioned = false
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
     init {
@@ -91,11 +95,19 @@ class PhotoQuickActions private constructor(
         elevation = dp(24).toFloat()
         setOnClickListener { finish(null) }
         addView(scrim, LayoutParams(-1, -1))
-        addView(card)
-        buttons.forEach { addView(it) }
-        addView(label)
+        addView(card, at(0, 0, 0, 0))
+        buttons.forEach { addView(it, at(dp(50), dp(50), 0, 0)) }
+        addView(label, at(dp(112), dp(24), 0, 0))
         setSelectedAction(-1, animate = false)
         clipChildren = false
+        addOnLayoutChangeListener(object : OnLayoutChangeListener {
+            override fun onLayoutChange(view: View, left: Int, top: Int, right: Int, bottom: Int,
+                oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int) {
+                if (right <= left || bottom <= top) return
+                removeOnLayoutChangeListener(this)
+                post { if (!ending && isAttachedToWindow) position() }
+            }
+        })
     }
 
     private fun position() {
@@ -132,22 +144,22 @@ class PhotoQuickActions private constructor(
         card.pivotY = (touchY?.minus(origin[1] + top) ?: photoHeight / 2f).coerceIn(0f, photoHeight.toFloat())
         card.translationX = (bounds.centerX() - left - photoWidth / 2).toFloat()
         card.translationY = (bounds.centerY() - top - photoHeight / 2).toFloat()
-        card.animate().translationX(0f).translationY(0f).rotation(if (bounds.centerX() >= width / 2) -4f else 4f)
+        card.animate().alpha(1f).translationX(0f).translationY(0f).rotation(if (bounds.centerX() >= width / 2) -4f else 4f)
             .scaleX(1.035f).scaleY(1.035f).translationZ(dp(9).toFloat())
             .setDuration(170).setInterpolator(DecelerateInterpolator()).start()
         scrim.animate().alpha(1f).setDuration(160).start()
         buttons.forEachIndexed { i, button ->
             button.layoutParams = at(buttonSize, buttonSize, menuLeft + i * (buttonSize + gap), menuTop)
-            button.alpha = 0f
             button.translationY = dp(5).toFloat()
             button.animate().alpha(1f).translationY(0f).setStartDelay(12L * i).setDuration(125).start()
         }
         label.layoutParams = at(dp(112), dp(24), menuLeft, menuTop + buttonSize + dp(5))
+        positioned = true
         if (touchX == null) buttons.first().requestFocus()
     }
 
     fun drag(rawX: Float, rawY: Float) {
-        if (ending || touchX == null || touchY == null) return
+        if (ending || !positioned || touchX == null || touchY == null) return
         val moved = abs(rawX - touchX) > slop || abs(rawY - touchY) > slop
         val x = rawX - origin[0]
         val y = rawY - origin[1]
@@ -192,7 +204,7 @@ class PhotoQuickActions private constructor(
     fun finish(action: PhotoQuickAction?, animate: Boolean = true) {
         if (ending) return
         ending = true
-        if (!animate || action != null) {
+        if (!animate || !positioned || action != null) {
             host.removeView(this)
             onFinish(action)
             return
@@ -224,7 +236,6 @@ class PhotoQuickActions private constructor(
             if (image.drawable?.constantState == null || !image.isAttachedToWindow || host.width <= 0) return null
             val menu = PhotoQuickActions(host, image, x, y, finish)
             host.addView(menu, LayoutParams(-1, -1))
-            menu.post { if (!menu.ending && menu.isAttachedToWindow) menu.position() }
             return menu
         }
     }
