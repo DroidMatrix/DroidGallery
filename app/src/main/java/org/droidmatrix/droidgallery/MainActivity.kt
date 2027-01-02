@@ -52,7 +52,8 @@ class MainActivity : Activity() {
     private var movingPhoto = false
     private var currentTab = 0
     private lateinit var settingsView: GallerySettingsView
-    private lateinit var vault: TextView
+    private lateinit var vault: VaultView
+    private var vaultSecurityOpen = false
     private var trashView: TrashView? = null
     private var trashOpen = false
     private var pendingTrashMove: Uri? = null
@@ -126,9 +127,14 @@ class MainActivity : Activity() {
         boardsView = BoardsView(this, boardStore, { gallery.decodePhoto(it) }, ::requestBoardStorage,
             { uri, video -> openMedia(uri, video, true) }, ::openQuickActions)
         root.addView(boardsView, FrameLayout.LayoutParams(-1, -1))
-        vault = TextView(this).apply { text = "Vault coming soon"; textSize = 28f; gravity = Gravity.CENTER }
+        vault = VaultView(this) { showTab(3) }
         root.addView(vault, FrameLayout.LayoutParams(-1, -1))
-        settingsView = GallerySettingsView(this, ::manageMediaAccess, ::connectBoardsFolder, ::manageInstallAccess, ::manageMediaOperations, ::openTrash)
+        settingsView = GallerySettingsView(this, ::manageMediaAccess, ::connectBoardsFolder, ::manageInstallAccess, ::manageMediaOperations, ::openTrash) {
+            vaultSecurityOpen = true
+            settingsView.visibility = View.GONE
+            vault.visibility = View.VISIBLE
+            vault.showSecurity()
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             trashView = TrashView(this, ::closeTrash, ::handleTrashSelection).also {
                 root.addView(it, FrameLayout.LayoutParams(-1, -1))
@@ -191,8 +197,14 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onStop() {
+        if (::vault.isInitialized) vault.background()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
+        if (::vault.isInitialized) vault.foreground()
         if (::gallery.isInitialized) {
             updateHomeVisibility()
             if (hasMediaAccess() && viewer == null && pendingTrashMove == null) gallery.reload()
@@ -207,11 +219,14 @@ class MainActivity : Activity() {
 
     private fun showTab(index: Int, selectBar: Boolean = true) {
         if (index != 0 && selection != null) endSelection()
+        if (index != currentTab || vaultSecurityOpen) vault.leave()
+        vaultSecurityOpen = false
         currentTab = index
         if (selectBar) bar.select(index, false)
         updateHomeVisibility()
         boardsView.visibility = if (index == 1) View.VISIBLE else View.GONE
         vault.visibility = if (index == 2) View.VISIBLE else View.GONE
+        if (index == 2) vault.showVault()
         settingsView.visibility = if (index == 3 && !trashOpen) View.VISIBLE else View.GONE
         trashView?.visibility = if (trashOpen) View.VISIBLE else View.GONE
         bar.visibility = if (trashOpen || selection != null) View.GONE else View.VISIBLE
@@ -541,6 +556,10 @@ class MainActivity : Activity() {
     }
     @Deprecated("Back button support")
     override fun onBackPressed() {
+        if (vaultSecurityOpen) {
+            if (!vault.backFromSecurity()) showTab(3)
+            return
+        }
         if (quickActions != null) quickActions?.finish(null) else if (boardPicker != null) boardPicker?.back() else if (viewer != null) closeViewer() else if (selection != null) endSelection() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else if (currentTab != 0 || !gallery.navigateUp()) super.onBackPressed()
     }
 
