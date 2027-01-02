@@ -88,14 +88,14 @@ class GalleryView(
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 pinchActive = false
                 swiping = false
-                swipeX = event.x
-                swipeY = event.y
+                swipeX = event.rawX
+                swipeY = event.rawY
                 swipeStart = event.eventTime
             }
             if (!pinchActive && event.actionMasked == MotionEvent.ACTION_MOVE && !swiping &&
                 event.eventTime - swipeStart < 400 &&
-                kotlin.math.abs(event.x - swipeX) > dp(32) &&
-                kotlin.math.abs(event.x - swipeX) > kotlin.math.abs(event.y - swipeY) * 1.5f) {
+                kotlin.math.abs(event.rawX - swipeX) > dp(32) &&
+                kotlin.math.abs(event.rawX - swipeX) > kotlin.math.abs(event.rawY - swipeY) * 1.5f) {
                 val cancel = MotionEvent.obtain(event)
                 cancel.action = MotionEvent.ACTION_CANCEL
                 super.dispatchTouchEvent(cancel)
@@ -105,15 +105,17 @@ class GalleryView(
             }
             if (swiping) {
                 if (event.actionMasked == MotionEvent.ACTION_MOVE) {
-                    val delta = event.x - swipeX
+                    val delta = event.rawX - swipeX
                     val allowed = (delta < 0 && mode.ordinal < Mode.entries.lastIndex) ||
                         (delta > 0 && mode.ordinal > 0)
                     translationX = if (allowed) delta.coerceIn(-width.toFloat(), width.toFloat()) else delta * .18f
                     val progress = if (allowed) (delta / width.coerceAtLeast(1)).coerceIn(-1f, 1f) else 0f
-                    moveIndicator(mode.ordinal - progress, false)
+                    val indicatorPosition = mode.ordinal - progress
+                    moveIndicator(indicatorPosition, false)
+                    updateModeText(indicatorPosition)
                 }
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
-                    val delta = event.x - swipeX
+                    val delta = event.rawX - swipeX
                     if (kotlin.math.abs(delta) > dp(60)) {
                         val next = (mode.ordinal + if (delta < 0) 1 else -1).coerceIn(0, Mode.entries.lastIndex)
                         if (next != mode.ordinal) {
@@ -126,15 +128,18 @@ class GalleryView(
                         } else {
                             animate().translationX(0f).setDuration(180).start()
                             moveIndicator(mode.ordinal.toFloat(), true)
+                            updateModeText(mode.ordinal.toFloat())
                         }
                     } else {
                         animate().translationX(0f).setDuration(180).start()
                         moveIndicator(mode.ordinal.toFloat(), true)
+                        updateModeText(mode.ordinal.toFloat())
                     }
                     swiping = false
                 } else if (event.actionMasked == MotionEvent.ACTION_CANCEL || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
                     animate().translationX(0f).setDuration(180).start()
                     moveIndicator(mode.ordinal.toFloat(), true)
+                    updateModeText(mode.ordinal.toFloat())
                     swiping = false
                 }
                 return true
@@ -269,6 +274,13 @@ class GalleryView(
         val target = dp(3) + width * position.coerceIn(0f, Mode.entries.lastIndex.toFloat())
         indicator.animate().cancel()
         if (animate) indicator.animate().x(target).setDuration(220).start() else indicator.x = target
+    }
+
+    private fun updateModeText(position: Float) {
+        val active = kotlin.math.round(position).toInt().coerceIn(0, Mode.entries.lastIndex)
+        modeButtons.forEachIndexed { index, tab ->
+            tab.setTextColor(if (index == active) 0xff181819.toInt() else Color.WHITE)
+        }
     }
 
     private fun changeMode(next: Mode, period: LocalDate? = null) {
