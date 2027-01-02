@@ -16,6 +16,14 @@ import android.util.LruCache
 import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
+import android.graphics.Typeface
+import android.widget.LinearLayout
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -25,16 +33,25 @@ import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
 
-/** Media metadata is read a page at a time; original images are never copied. */
+/** Shared thumbnail grid. Local media metadata is indexed off the UI thread. */
 class GalleryView(
     context: Context,
     private val onOpen: (Uri, Boolean) -> Unit,
     private val onHold: ((Uri, ImageView, Float?, Float?) -> PhotoQuickActions?)? = null,
-    private val bottomPaddingDp: Int = 88
+    private val bottomPaddingDp: Int = 88,
+    private val homeTimeline: Boolean = false
 ) : FrameLayout(context) {
     data class TrashTile(val uri: Uri, val video: Boolean, val name: String, val age: String)
 
-    private data class Media(val uri: Uri, val video: Boolean, val ratio: Float, val trash: TrashTile? = null)
+    private data class Media(
+        val uri: Uri, val video: Boolean, val ratio: Float, val trash: TrashTile? = null,
+        val timestamp: Long = 0
+    )
+    private enum class Mode(val label: String) { ALL("All"), DAYS("Days"), MONTHS("Months"), YEARS("Years") }
+    private sealed interface Row {
+        data class Header(val label: String) : Row
+        data class Tile(val item: Media, val period: LocalDate? = null, val caption: String? = null) : Row
+    }
     private var selectedTrash = emptySet<Uri>()
     private val worker = Executors.newSingleThreadExecutor()
     private val thumbnails = Executors.newFixedThreadPool(2)
@@ -43,16 +60,76 @@ class GalleryView(
     }
     private val media = mutableListOf<Media>()
     private val empty = TextView(context).apply { gravity = Gravity.CENTER; textSize = 15f; setTextColor(Color.DKGRAY) }
-    private val grid = RecyclerView(context)
+    private val rows = mutableListOf<Row>()
+    private var mode = Mode.ALL
+    private var scope: LocalDate? = null
+    private var columns = 2
+    private var pinchSpan = 0f
+    private var pinchActive = false
+    private var anchor: Row.Tile? = null
+    private var anchorTop = 0
+    private val picker = LinearLayout(context)
+    private val modeButtons = mutableListOf<TextView>()
+    private val breadcrumb = TextView(context)
+    private val grid: RecyclerView = object : RecyclerView(context) {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (!homeTimeline) return super.dispatchTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) pinchActive = false
+            if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !pinchActive) {
+                val cancel = MotionEvent.obtain(event)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(cancel)
+                cancel.recycle()
+                stopScroll()
+                pinchActive = true
+                if (event.pointerCount == 2) {
+                    pinchSpan = fingerSpan(event)
+                    rememberPinchAnchor((event.getX(0) + event.getX(1)) / 2f, (event.getY(0) + event.getY(1)) / 2f)
+                }
+            }
+            if (pinchActive && event.actionMasked == MotionEvent.ACTION_MOVE && event.pointerCount == 2) {
+                resizeFromPinch(fingerSpan(event))
+            }
+            if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) pinchSpan = 0f
+            return if (pinchActive) true else super.dispatchTouchEvent(event)
+        }
+    }
+    private fun fingerSpan(event: MotionEvent): Float = kotlin.math.hypot(
+        event.getX(1) - event.getX(0), event.getY(1) - event.getY(0)
+    )
+
+    private fun rememberPinchAnchor(x: Float, y: Float) {
+        val target = grid.findChildViewUnder(x, y)?.takeIf {
+            rows.getOrNull(grid.getChildAdapterPosition(it)) is Row.Tile
+        } ?: (0 until grid.childCount).map(grid::getChildAt)
+            .filter { rows.getOrNull(grid.getChildAdapterPosition(it)) is Row.Tile }
+            .minByOrNull { kotlin.math.abs(it.y + it.height / 2f - y) }
+        anchor = target?.let { rows.getOrNull(grid.getChildAdapterPosition(it)) as? Row.Tile }
+        anchorTop = target?.top?.minus(grid.paddingTop) ?: 0
+    }
+
+    private fun resizeFromPinch(span: Float) {
+        if (pinchSpan < dp(20) || anchor == null) return
+        val next = when {
+            span < pinchSpan * .76f -> columns + 1
+            span > pinchSpan * 1.32f -> columns - 1
+            else -> return
+        }.coerceIn(2, 5)
+        if (next == columns) return
+        pinchSpan = span
+        columns = next
+        val manager = grid.layoutManager as StaggeredGridLayoutManager
+        manager.spanCount = columns
+        manager.invalidateSpanAssignments()
+        val position = rows.indexOfFirst { it == anchor }
+        if (position >= 0) manager.scrollToPositionWithOffset(position, anchorTop)
+    }
+
     private val adapter = MediaAdapter()
     private var generation = 0
-    private var loading = false
-    private var hasMore = false
-    private var offset = 0
-    private val pageSize = 80
     @Volatile private var closed = false
     private var boardSource: Uri? = null
-    private fun newLayout() = StaggeredGridLayoutManager(2, StaggeredGridLayoutManager.VERTICAL)
+    private fun newLayout() = StaggeredGridLayoutManager(columns, StaggeredGridLayoutManager.VERTICAL)
 
     init {
         grid.layoutManager = newLayout()
@@ -60,41 +137,206 @@ class GalleryView(
         grid.clipToPadding = false
         val p = (4 * resources.displayMetrics.density).toInt()
         grid.setPadding(p, p, p, (bottomPaddingDp * resources.displayMetrics.density).toInt())
-        grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                val last = (recyclerView.layoutManager as StaggeredGridLayoutManager).findLastVisibleItemPositions(null).maxOrNull() ?: -1
-                if (last >= media.size - 12) loadNext()
+        val list = FrameLayout(context)
+        list.addView(grid, LayoutParams(-1, -1))
+        list.addView(empty, LayoutParams(-1, -1))
+        if (homeTimeline) {
+            val panel = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            picker.gravity = Gravity.CENTER_VERTICAL
+            picker.background = pillBackground(0xffeceae8.toInt())
+            picker.setPadding(dp(3), dp(3), dp(3), dp(3))
+            Mode.entries.forEach { choice ->
+                val tab = TextView(context).apply {
+                    text = choice.label
+                    textSize = 14f
+                    gravity = Gravity.CENTER
+                    isFocusable = true
+                    setOnClickListener { changeMode(choice) }
+                }
+                modeButtons.add(tab)
+                picker.addView(tab, LinearLayout.LayoutParams(0, dp(42), 1f))
             }
-        })
-        addView(grid, LayoutParams(-1, -1))
-        addView(empty, LayoutParams(-1, -1))
+            panel.addView(picker, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
+            breadcrumb.apply {
+                textSize = 13f
+                gravity = Gravity.CENTER_VERTICAL
+                setTextColor(Color.DKGRAY)
+                setPadding(dp(16), 0, dp(16), 0)
+                isFocusable = true
+                setOnClickListener {
+                    val period = scope
+                    if (mode == Mode.DAYS && period != null) changeMode(Mode.MONTHS, period.withDayOfYear(1))
+                    else changeMode(Mode.YEARS)
+                }
+            }
+            panel.addView(breadcrumb, LinearLayout.LayoutParams(-1, dp(36)))
+            panel.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(panel, LayoutParams(-1, -1))
+            updatePicker()
+        } else {
+            addView(list, LayoutParams(-1, -1))
+        }
     }
+
+    private fun dp(n: Int) = (resources.displayMetrics.density * n + .5f).toInt()
+    private fun pillBackground(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(24).toFloat() }
+
+    private fun changeMode(next: Mode, period: LocalDate? = null) {
+        if (next == mode && period == scope) return
+        mode = next
+        scope = period
+        updatePicker()
+        rebuildRows()
+        grid.layoutManager = newLayout()
+    }
+
+    fun navigateUp(): Boolean {
+        val period = scope ?: return false
+        if (!homeTimeline) return false
+        if (mode == Mode.DAYS) changeMode(Mode.MONTHS, period.withDayOfYear(1))
+        else changeMode(Mode.YEARS)
+        return true
+    }
+
+    private fun updatePicker() {
+        modeButtons.forEachIndexed { index, tab ->
+            val active = Mode.entries[index] == mode
+            tab.isSelected = active
+            tab.setTextColor(if (active) Color.WHITE else 0xff181819.toInt())
+            tab.background = pillBackground(if (active) 0xff2b2b2c.toInt() else Color.TRANSPARENT)
+        }
+        val period = scope
+        breadcrumb.visibility = if (period == null) View.GONE else View.VISIBLE
+        if (period != null) breadcrumb.text = "‹  " + if (mode == Mode.DAYS) monthLabel(period) else period.year.toString()
+    }
+
+    private fun monthLabel(date: LocalDate) = date.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()))
+    private fun day(item: Media, zone: ZoneId) = Instant.ofEpochMilli(item.timestamp).atZone(zone).toLocalDate()
+
+    private fun mediaInScope(): List<Media> {
+        val period = scope ?: return media
+        val zone = ZoneId.systemDefault()
+        return media.filter {
+            val date = day(it, zone)
+            date.year == period.year && (mode != Mode.DAYS || date.month == period.month)
+        }
+    }
+
+    private fun rebuildRows() {
+        rows.clear()
+        if (!homeTimeline || mode == Mode.ALL) {
+            media.forEach { rows.add(Row.Tile(it)) }
+        } else {
+            val zone = ZoneId.systemDefault()
+            val today = LocalDate.now(zone)
+            var previous: LocalDate? = null
+            for (item in mediaInScope()) {
+                val date = day(item, zone)
+                val period = when (mode) {
+                    Mode.DAYS -> date
+                    Mode.MONTHS -> date.withDayOfMonth(1)
+                    Mode.YEARS -> date.withDayOfYear(1)
+                    else -> date
+                }
+                if (period != previous) {
+                    if (mode == Mode.DAYS) {
+                        val label = when (period) {
+                            today -> "Today"
+                            today.minusDays(1) -> "Yesterday"
+                            else -> period.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+                        }
+                        rows.add(Row.Header(label))
+                    } else {
+                        rows.add(Row.Tile(item, period, if (mode == Mode.MONTHS) monthLabel(period) else period.year.toString()))
+                    }
+                    previous = period
+                }
+                if (mode == Mode.DAYS) rows.add(Row.Tile(item))
+            }
+        }
+        if (homeTimeline) {
+            empty.text = if (media.isEmpty()) "No accessible photos or videos yet." else "No items in this period."
+            empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        }
+        adapter.notifyDataSetChanged()
+    }
+
     fun adjacentPhoto(uri: Uri, direction: Int): Uri? {
-        val index = media.indexOfFirst { it.uri == uri }
+        val items = if (homeTimeline) mediaInScope() else media
+        val index = items.indexOfFirst { it.uri == uri }
         if (index < 0) return null
         var next = index + direction
-        while (next in media.indices) {
-            if (!media[next].video) return media[next].uri
+        while (next in items.indices) {
+            if (!items[next].video) return items[next].uri
             next += direction
         }
-        if (direction > 0 && hasMore) loadNext()
         return null
     }
+
     fun reload() {
-        generation++; media.clear(); adapter.notifyDataSetChanged(); offset = 0; hasMore = true; loading = false
-        empty.text = "Loading photos…"; empty.visibility = View.VISIBLE
-        loadNext()
+        if (closed) return
+        val token = ++generation
+        if (media.isEmpty()) {
+            empty.text = "Loading photos and videos…"
+            empty.visibility = View.VISIBLE
+        }
+        worker.execute {
+            val result = runCatching { readLibrary() }
+            post {
+                if (closed || token != generation) return@post
+                val items = result.getOrDefault(emptyList())
+                if (items != media || rows.isEmpty()) {
+                    val manager = grid.layoutManager as StaggeredGridLayoutManager
+                    val first = manager.findFirstVisibleItemPositions(null).filter { it >= 0 }.minOrNull() ?: 0
+                    val tile = rows.getOrNull(first)
+                    val top = (manager.findViewByPosition(first)?.top ?: grid.paddingTop) - grid.paddingTop
+                    media.clear()
+                    media.addAll(items)
+                    rebuildRows()
+                    val anchorIndex = rows.indexOf(tile)
+                    if (anchorIndex >= 0) manager.scrollToPositionWithOffset(anchorIndex, top)
+                }
+                if (result.isFailure) {
+                    empty.text = "Could not load media. Check photo access and try again."
+                    empty.visibility = View.VISIBLE
+                }
+            }
+        }
     }
+
+    private fun readLibrary(): List<Media> {
+        val files = MediaStore.Files.getContentUri("external")
+        val type = MediaStore.Files.FileColumns.MEDIA_TYPE
+        val selection = "$type IN (?, ?)" + if (Build.VERSION.SDK_INT >= 29) " AND ${MediaStore.MediaColumns.IS_PENDING}=0" else ""
+        val arguments = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(), MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
+        val projection = arrayOf(MediaStore.MediaColumns._ID, type, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT,
+            MediaStore.Images.ImageColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED)
+        return checkNotNull(context.contentResolver.query(files, projection, selection, arguments, null)).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    if (Thread.currentThread().isInterrupted) break
+                    val id = cursor.getLong(0)
+                    val video = cursor.getInt(1) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                    val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    val width = cursor.getInt(2)
+                    val height = cursor.getInt(3)
+                    val ratio = if (width > 0 && height > 0) (height.toFloat() / width).coerceIn(0.125f, 8f) else 1f
+                    val captured = cursor.getLong(4)
+                    val timestamp = if (captured > 0) captured else cursor.getLong(5).coerceAtLeast(0) * 1000
+                    add(Media(ContentUris.withAppendedId(base, id), video, ratio, timestamp = timestamp))
+                }
+            }.sortedWith(compareByDescending<Media> { it.timestamp }.thenByDescending { ContentUris.parseId(it.uri) })
+        }
+    }
+
     fun showBoard(id: Uri, members: () -> List<BoardsStore.Member>) {
         if (closed) return
         val changed = boardSource != id
         boardSource = id
         val token = ++generation
-        hasMore = false
-        loading = false
         if (changed) {
             media.clear()
-            adapter.notifyDataSetChanged()
+            rebuildRows()
             empty.text = "Loading board…"
             empty.visibility = View.VISIBLE
         }
@@ -109,7 +351,7 @@ class GalleryView(
                     grid.layoutManager = newLayout()
                     media.clear()
                     media.addAll(items)
-                    adapter.notifyDataSetChanged()
+                    rebuildRows()
                 }
                 empty.text = if (result.isFailure) "Could not read this board." else
                     "No items yet. Hold a photo or video on Home to move it here."
@@ -120,14 +362,12 @@ class GalleryView(
 
     fun showTrash(items: List<TrashTile>) {
         generation++
-        hasMore = false
-        loading = false
         val next = items.map { Media(it.uri, it.video, 0f, it) }
         if (media.map { it.uri } != next.map { it.uri }) grid.layoutManager = newLayout()
         media.clear()
         media.addAll(next)
         empty.visibility = View.GONE
-        adapter.notifyDataSetChanged()
+        rebuildRows()
     }
 
     fun markTrashSelection(selection: Set<Uri>) {
@@ -142,51 +382,10 @@ class GalleryView(
         generation++
         boardSource = null
         media.clear()
-        adapter.notifyDataSetChanged()
+        rebuildRows()
         cache.evictAll()
     }
 
-    private fun loadNext() {
-        if (closed || loading || !hasMore) return
-        loading = true
-        val token = generation
-        val currentOffset = offset
-        worker.execute {
-            try {
-                val files = MediaStore.Files.getContentUri("external")
-                val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)" + if (Build.VERSION.SDK_INT >= 29) " AND ${MediaStore.MediaColumns.IS_PENDING}=0" else ""
-                val arguments = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(), MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
-                val page = mutableListOf<Media>()
-                val cursor = context.contentResolver.query(files, arrayOf(MediaStore.MediaColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT), selection, arguments,
-                    "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC") ?: error("Media unavailable")
-                cursor.use {
-                    val idColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                    val typeColumn = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
-                    val widthColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
-                    val heightColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
-                    if (currentOffset > 0) it.moveToPosition(currentOffset - 1)
-                    while (page.size < pageSize && it.moveToNext()) {
-                        val id = it.getLong(idColumn)
-                        val video = it.getInt(typeColumn) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
-                        val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                        val width = it.getInt(widthColumn)
-                        val height = it.getInt(heightColumn)
-                        val ratio = if (width > 0 && height > 0) (height.toFloat() / width).coerceIn(0.125f, 8f) else 1f
-                        page.add(Media(ContentUris.withAppendedId(base, id), video, ratio))
-                    }
-                }
-                post {
-                    if (closed || token != generation) return@post
-                    val start = media.size; media.addAll(page); offset += page.size; hasMore = page.size == pageSize; loading = false
-                    adapter.notifyItemRangeInserted(start, page.size)
-                    empty.text = if (media.isEmpty()) "No accessible photos or videos yet." else ""
-                    empty.visibility = if (media.isEmpty()) View.VISIBLE else View.GONE
-                }
-            } catch (_: Exception) {
-                post { if (!closed && token == generation) { loading = false; hasMore = false; empty.text = "Could not load media. Check photo access and try again."; empty.visibility = View.VISIBLE } }
-            }
-        }
-    }
     fun decodePhoto(uri: Uri): Bitmap? {
         if (Build.VERSION.SDK_INT >= 28) {
             return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
@@ -278,9 +477,19 @@ class GalleryView(
         }
     }
 
-    private inner class MediaAdapter : RecyclerView.Adapter<Holder>() {
-        override fun getItemCount() = media.size
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+    private class Heading(view: TextView) : RecyclerView.ViewHolder(view)
+
+    private inner class MediaAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        override fun getItemCount() = rows.size
+        override fun getItemViewType(position: Int) = if (rows[position] is Row.Header) 1 else 0
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            if (viewType == 1) return Heading(TextView(parent.context).apply {
+                setTextColor(0xff181819.toInt())
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(6), dp(12), dp(4), dp(7))
+                layoutParams = StaggeredGridLayoutManager.LayoutParams(-1, -2).apply { isFullSpan = true }
+            })
             val cell = MediaCell(parent.context)
             val p = (3 * resources.displayMetrics.density).toInt(); cell.setPadding(p, p, p, p)
             cell.layoutParams = RecyclerView.LayoutParams(-1, -2)
@@ -314,18 +523,37 @@ class GalleryView(
             })
             return Holder(cell, image, badge, age, check)
         }
-        override fun onBindViewHolder(holder: Holder, position: Int) {
-            val item = media[position]; val key = item.uri.toString(); holder.key = key
+        override fun onBindViewHolder(viewHolder: RecyclerView.ViewHolder, position: Int) {
+            val row = rows[position]
+            if (viewHolder is Heading && row is Row.Header) {
+                (viewHolder.itemView as TextView).text = row.label
+                return
+            }
+            val holder = viewHolder as Holder
+            val tile = row as Row.Tile
+            val item = tile.item
+            val key = item.uri.toString()
+            holder.key = key
             holder.cell.ratio = if (item.ratio > 0f) item.ratio else 1f
-            holder.cell.setOnClickListener { onOpen(item.uri, item.video) }
-            bindQuickActions(holder, item)
-            holder.badge.visibility = if (item.video) View.VISIBLE else View.GONE
+            holder.cell.setOnClickListener {
+                when {
+                    tile.period == null -> onOpen(item.uri, item.video)
+                    mode == Mode.YEARS -> changeMode(Mode.MONTHS, tile.period)
+                    mode == Mode.MONTHS -> changeMode(Mode.DAYS, tile.period)
+                }
+            }
+            if (tile.period == null) bindQuickActions(holder, item) else {
+                holder.cell.setOnTouchListener(null)
+                holder.cell.setOnLongClickListener(null)
+                holder.cell.isLongClickable = false
+            }
+            holder.badge.visibility = if (item.video && tile.period == null) View.VISIBLE else View.GONE
             val trash = item.trash
             val selected = item.uri in selectedTrash
             holder.cell.isSelected = selected
-            holder.cell.contentDescription = trash?.let { "${it.name}, ${it.age}" + if (selected) ", selected" else "" }
-            holder.age.text = trash?.age
-            holder.age.visibility = if (trash == null) View.GONE else View.VISIBLE
+            holder.cell.contentDescription = tile.caption ?: trash?.let { "${it.name}, ${it.age}" + if (selected) ", selected" else "" }
+            holder.age.text = tile.caption ?: trash?.age
+            holder.age.visibility = if (trash == null && tile.caption == null) View.GONE else View.VISIBLE
             holder.check.visibility = if (selected) View.VISIBLE else View.GONE
             holder.image.contentDescription = if (trash != null) null else if (item.video) "Video thumbnail" else "Photo thumbnail"
             val cached = cache.get(key)
@@ -358,6 +586,8 @@ class GalleryView(
             }
         }
 
-        override fun onViewRecycled(holder: Holder) { holder.key = null; holder.image.setImageDrawable(null) }
+        override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+            if (holder is Holder) { holder.key = null; holder.image.setImageDrawable(null) }
+        }
     }
 }

@@ -96,7 +96,7 @@ class MainActivity : Activity() {
             mediaViewer.elevation = dp(12).toFloat()
             root.addView(mediaViewer, FrameLayout.LayoutParams(-1, -1))
         }
-        gallery = GalleryView(this, { uri, video -> openMedia(uri, video, false) }, ::openQuickActions)
+        gallery = GalleryView(this, { uri, video -> openMedia(uri, video, false) }, ::openQuickActions, homeTimeline = true)
         root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         accessMessage = TextView(this).apply {
             text = "Allow photos and videos to see your gallery. Tap to open Settings."
@@ -452,7 +452,7 @@ class MainActivity : Activity() {
     }
     @Deprecated("Back button support")
     override fun onBackPressed() {
-        if (quickActions != null) quickActions?.finish(null) else if (boardPicker != null) boardPicker?.back() else if (viewer != null) closeViewer() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
+        if (quickActions != null) quickActions?.finish(null) else if (boardPicker != null) boardPicker?.back() else if (viewer != null) closeViewer() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else if (currentTab != 0 || !gallery.navigateUp()) super.onBackPressed()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
