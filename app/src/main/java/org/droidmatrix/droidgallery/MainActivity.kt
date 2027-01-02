@@ -97,6 +97,7 @@ class MainActivity : Activity() {
             root.addView(mediaViewer, FrameLayout.LayoutParams(-1, -1))
         }
         gallery = GalleryView(this, { uri, video -> openMedia(uri, video, false) }, ::openQuickActions, homeTimeline = true)
+        gallery.restoreHomeState(savedInstanceState)
         root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         accessMessage = TextView(this).apply {
             text = "Allow photos and videos to see your gallery. Tap to open Settings."
@@ -170,7 +171,7 @@ class MainActivity : Activity() {
         super.onResume()
         if (::gallery.isInitialized) {
             updateHomeVisibility()
-            if (hasMediaAccess()) { if (viewer == null) gallery.reload() }
+            if (hasMediaAccess() && viewer == null && pendingTrashMove == null) gallery.reload()
             refreshPermissions()
             if (currentTab == 3) refreshTrash(showLoading = false)
         }
@@ -471,6 +472,7 @@ class MainActivity : Activity() {
         outState.putInt("currentTab", currentTab)
         outState.putBoolean("trashOpen", trashOpen)
         outState.putString("pendingTrashMove", pendingTrashMove?.toString())
+        gallery.saveHomeState(outState)
     }
 
     private fun connectBoardsFolder() {
@@ -510,10 +512,12 @@ class MainActivity : Activity() {
                 val moved = pendingTrashMove
                 pendingTrashMove = null
                 if (resultCode == RESULT_OK) {
-                    if (Build.VERSION.SDK_INT >= 30 && moved != null) trashView?.recordMove(moved)
+                    if (moved != null) {
+                        if (Build.VERSION.SDK_INT >= 30) trashView?.recordMove(moved)
+                        gallery.removeTrashed(moved)
+                    }
                     closeViewer()
                     boardMessage("Moved to Trash")
-                    gallery.reload()
                     refreshTrash(showLoading = false)
                 }
             }

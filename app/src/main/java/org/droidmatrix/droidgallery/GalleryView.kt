@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
@@ -29,6 +30,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
@@ -49,9 +51,11 @@ class GalleryView(
     )
     private enum class Mode(val label: String) { ALL("All"), DAYS("Days"), MONTHS("Months"), YEARS("Years") }
     private sealed interface Row {
-        data class Header(val label: String) : Row
+        data class Header(val date: LocalDate, val label: String) : Row
         data class Tile(val item: Media, val period: LocalDate? = null, val caption: String? = null) : Row
     }
+    private data class ScrollAnchor(val key: String, val offset: Int)
+    private var restoredAnchors = emptyList<ScrollAnchor>()
     private var selectedTrash = emptySet<Uri>()
     private val worker = Executors.newSingleThreadExecutor()
     private val thumbnails = Executors.newFixedThreadPool(2)
@@ -222,7 +226,7 @@ class GalleryView(
         }
     }
 
-    private fun rebuildRows() {
+    private fun rebuildRows(previousRows: List<Row>? = null) {
         rows.clear()
         if (!homeTimeline || mode == Mode.ALL) {
             media.forEach { rows.add(Row.Tile(it)) }
@@ -245,7 +249,7 @@ class GalleryView(
                             today.minusDays(1) -> "Yesterday"
                             else -> period.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
                         }
-                        rows.add(Row.Header(label))
+                        rows.add(Row.Header(period, label))
                     } else {
                         rows.add(Row.Tile(item, period, if (mode == Mode.MONTHS) monthLabel(period) else period.year.toString()))
                     }
@@ -258,7 +262,82 @@ class GalleryView(
             empty.text = if (media.isEmpty()) "No accessible photos or videos yet." else "No items in this period."
             empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
         }
-        adapter.notifyDataSetChanged()
+        if (previousRows == null) {
+            adapter.notifyDataSetChanged()
+        } else {
+            DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize() = previousRows.size
+                override fun getNewListSize() = rows.size
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int) =
+                    rowKey(previousRows[oldItemPosition]) == rowKey(rows[newItemPosition])
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int) =
+                    previousRows[oldItemPosition] == rows[newItemPosition]
+            }, false).dispatchUpdatesTo(adapter)
+        }
+    }
+
+    private fun rowKey(row: Row): String = when (row) {
+        is Row.Header -> "date:${row.date}"
+        is Row.Tile -> row.period?.let { "period:$it" } ?: row.item.uri.toString()
+    }
+
+    private fun visibleAnchors(): List<ScrollAnchor> = (0 until grid.childCount)
+        .map(grid::getChildAt)
+        .filter { it.bottom > grid.paddingTop && it.top < grid.height - grid.paddingBottom }
+        .sortedWith(compareBy<View> { it.top }.thenBy { it.left })
+        .mapNotNull { child ->
+            rows.getOrNull(grid.getChildAdapterPosition(child))?.let {
+                ScrollAnchor(rowKey(it), child.top - grid.paddingTop)
+            }
+        }
+
+    fun saveHomeState(state: Bundle) {
+        val anchors = visibleAnchors().ifEmpty { restoredAnchors }
+        state.putString("homeMode", mode.name)
+        state.putString("homeScope", scope?.toString())
+        state.putInt("homeColumns", columns)
+        state.putStringArrayList("homeAnchorKeys", ArrayList(anchors.map { it.key }))
+        state.putIntArray("homeAnchorOffsets", anchors.map { it.offset }.toIntArray())
+    }
+
+    fun restoreHomeState(state: Bundle?) {
+        if (state == null) return
+        mode = Mode.entries.firstOrNull { it.name == state.getString("homeMode") } ?: Mode.ALL
+        scope = state.getString("homeScope")?.let(LocalDate::parse)
+        columns = state.getInt("homeColumns", 2).coerceIn(2, 5)
+        (grid.layoutManager as StaggeredGridLayoutManager).spanCount = columns
+        val keys = state.getStringArrayList("homeAnchorKeys").orEmpty()
+        val offsets = state.getIntArray("homeAnchorOffsets") ?: IntArray(0)
+        restoredAnchors = keys.zip(offsets.toList(), ::ScrollAnchor)
+        updatePicker()
+    }
+
+    private fun replaceHomeItems(items: List<Media>) {
+        if (items == media && rows.isNotEmpty()) return
+        val previousRows = rows.toList()
+        val anchors = visibleAnchors().ifEmpty { restoredAnchors }
+        media.clear()
+        media.addAll(items)
+        rebuildRows(previousRows)
+        if (rows.isEmpty()) return
+        restoredAnchors = emptyList()
+        val manager = grid.layoutManager as StaggeredGridLayoutManager
+        for (anchor in anchors) {
+            val position = rows.indexOfFirst { rowKey(it) == anchor.key }
+            if (position >= 0) {
+                manager.scrollToPositionWithOffset(position, anchor.offset)
+                break
+            }
+        }
+    }
+
+    fun removeTrashed(uri: Uri) {
+        val id = ContentUris.parseId(uri)
+        val items = media.filterNot { it.uri == uri || ContentUris.parseId(it.uri) == id }
+        if (items.size != media.size) {
+            generation++
+            replaceHomeItems(items)
+        }
     }
 
     fun adjacentPhoto(uri: Uri, direction: Int): Uri? {
@@ -284,19 +363,9 @@ class GalleryView(
             val result = runCatching { readLibrary() }
             post {
                 if (closed || token != generation) return@post
-                val items = result.getOrDefault(emptyList())
-                if (items != media || rows.isEmpty()) {
-                    val manager = grid.layoutManager as StaggeredGridLayoutManager
-                    val first = manager.findFirstVisibleItemPositions(null).filter { it >= 0 }.minOrNull() ?: 0
-                    val tile = rows.getOrNull(first)
-                    val top = (manager.findViewByPosition(first)?.top ?: grid.paddingTop) - grid.paddingTop
-                    media.clear()
-                    media.addAll(items)
-                    rebuildRows()
-                    val anchorIndex = rows.indexOf(tile)
-                    if (anchorIndex >= 0) manager.scrollToPositionWithOffset(anchorIndex, top)
-                }
-                if (result.isFailure) {
+                if (result.isSuccess) {
+                    replaceHomeItems(result.getOrThrow())
+                } else if (media.isEmpty()) {
                     empty.text = "Could not load media. Check photo access and try again."
                     empty.visibility = View.VISIBLE
                 }
@@ -562,7 +631,6 @@ class GalleryView(
                 updateRatio(holder, item, cached)
                 return
             }
-            val token = generation
             thumbnails.execute {
                 val bitmap = if (item.video) {
                     val size = if (item.ratio > 0f) Size(480, (480 * item.ratio).toInt().coerceIn(60, 1200)) else Size(480, 480)
@@ -571,7 +639,7 @@ class GalleryView(
                 if (bitmap != null && !closed) {
                     cache.put(key, bitmap)
                     holder.image.post {
-                        if (!closed && token == generation && holder.key == key) {
+                        if (!closed && holder.key == key) {
                             updateRatio(holder, item, bitmap)
                             holder.image.setImageBitmap(bitmap)
                         }
