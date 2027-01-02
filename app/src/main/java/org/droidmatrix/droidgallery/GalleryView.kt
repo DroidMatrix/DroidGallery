@@ -84,6 +84,35 @@ class GalleryView(
     private val pickerFrame = FrameLayout(context)
     private val modeButtons = mutableListOf<TextView>()
     private val breadcrumb = TextView(context)
+    private var selectionHeader: View? = null
+    private var homeSelection: Set<Uri>? = null
+
+    fun installSelectionHeader(header: View) {
+        val panel = pickerFrame.parent as LinearLayout
+        panel.addView(header, 0, LinearLayout.LayoutParams(-1, dp(48)))
+        selectionHeader = header
+        header.visibility = View.GONE
+    }
+
+    fun selectableMedia(): List<Uri> = mediaInScope().map { it.uri }
+
+    fun setHomeSelection(selection: Set<Uri>?) {
+        val old = homeSelection
+        homeSelection = selection
+        selectionHeader?.visibility = if (selection == null) View.GONE else View.VISIBLE
+        updateHomePadding()
+        rows.forEachIndexed { index, row ->
+            if (row is Row.Tile && row.period == null &&
+                ((old == null) != (selection == null) || (row.item.uri in old.orEmpty()) != (row.item.uri in selection.orEmpty()))) {
+                adapter.notifyItemChanged(index)
+            }
+        }
+    }
+
+    private fun updateHomePadding() {
+        val top = (if (scope == null) 76 else 112) + (if (homeSelection == null) 0 else 48)
+        grid.setPadding(grid.paddingLeft, dp(top), grid.paddingRight, grid.paddingBottom)
+    }
     private val grid: RecyclerView = object : RecyclerView(context) {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (!homeTimeline) return super.dispatchTouchEvent(event)
@@ -353,7 +382,7 @@ class GalleryView(
         moveIndicator(mode.ordinal.toFloat(), true)
         val period = scope
         breadcrumb.visibility = if (period == null) View.GONE else View.VISIBLE
-        if (homeTimeline) grid.setPadding(grid.paddingLeft, dp(if (period == null) 76 else 112), grid.paddingRight, grid.paddingBottom)
+        if (homeTimeline) updateHomePadding()
         if (period != null) breadcrumb.text = "‹  " + if (mode == Mode.DAYS) monthLabel(period) else period.year.toString()
     }
 
@@ -489,9 +518,11 @@ class GalleryView(
         }
     }
 
-    fun removeTrashed(uri: Uri) {
-        val id = ContentUris.parseId(uri)
-        val items = media.filterNot { it.uri == uri || ContentUris.parseId(it.uri) == id }
+    fun removeTrashed(uri: Uri) = removeTrashed(setOf(uri))
+
+    fun removeTrashed(uris: Set<Uri>) {
+        val ids = uris.map(ContentUris::parseId).toSet()
+        val items = media.filterNot { ContentUris.parseId(it.uri) in ids }
         if (items.size != media.size) {
             generation++
             replaceHomeItems(items)
@@ -799,19 +830,21 @@ class GalleryView(
                     mode == Mode.MONTHS -> changeMode(Mode.DAYS, tile.period)
                 }
             }
-            if (tile.period == null) bindQuickActions(holder, item) else {
+            if (tile.period == null && homeSelection == null) bindQuickActions(holder, item) else {
                 holder.cell.setOnTouchListener(null)
                 holder.cell.setOnLongClickListener(null)
                 holder.cell.isLongClickable = false
             }
             holder.badge.visibility = if (item.video && tile.period == null) View.VISIBLE else View.GONE
             val trash = item.trash
-            val selected = item.uri in selectedTrash
+            val selecting = homeSelection != null && tile.period == null
+            val selected = item.uri in selectedTrash || item.uri in homeSelection.orEmpty()
             holder.cell.isSelected = selected
             holder.cell.contentDescription = tile.caption ?: trash?.let { "${it.name}, ${it.age}" + if (selected) ", selected" else "" }
             holder.age.text = tile.caption ?: trash?.age
             holder.age.visibility = if (trash == null && tile.caption == null) View.GONE else View.VISIBLE
-            holder.check.visibility = if (selected) View.VISIBLE else View.GONE
+            holder.check.text = if (selected) "✓" else "○"
+            holder.check.visibility = if (selected || selecting) View.VISIBLE else View.GONE
             holder.image.contentDescription = if (trash != null) null else if (item.video) "Video thumbnail" else "Photo thumbnail"
             val cached = cache.get(key)
             holder.image.setImageBitmap(cached)

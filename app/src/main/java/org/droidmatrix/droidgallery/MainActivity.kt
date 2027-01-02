@@ -16,6 +16,10 @@ import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
@@ -57,9 +61,17 @@ class MainActivity : Activity() {
     private var boardPicker: BoardPickerView? = null
     private var lightStatusBeforePicker = false
     private lateinit var bar: BottomBar
+    private lateinit var selectionBar: LinearLayout
+    private lateinit var selectionCount: TextView
+    private var selection: LinkedHashSet<Uri>? = null
+    private var pendingBatch: ArrayList<Uri>? = null
+    private var pendingBatchDestination: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        selection = savedInstanceState?.getStringArrayList("homeSelection")?.mapTo(linkedSetOf(), Uri::parse)
+        pendingBatch = savedInstanceState?.getStringArrayList("batchItems")?.mapTo(arrayListOf(), Uri::parse)
+        pendingBatchDestination = savedInstanceState?.getString("batchDestination")
         pendingBoardName = savedInstanceState?.getString("pendingBoardName")
         pendingTrashMove = savedInstanceState?.getString("pendingTrashMove")?.let(Uri::parse)
         val savedPhoto = savedInstanceState?.getString("movePhotoUri")
@@ -96,7 +108,9 @@ class MainActivity : Activity() {
             mediaViewer.elevation = dp(12).toFloat()
             root.addView(mediaViewer, FrameLayout.LayoutParams(-1, -1))
         }
-        gallery = GalleryView(this, { uri, video -> openMedia(uri, video, false) }, ::openQuickActions, homeTimeline = true)
+        gallery = GalleryView(this, { uri, video ->
+            if (selection != null) toggleSelection(uri) else openMedia(uri, video, false)
+        }, ::openQuickActions, homeTimeline = true)
         gallery.restoreHomeState(savedInstanceState)
         root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         accessMessage = TextView(this).apply {
@@ -121,7 +135,9 @@ class MainActivity : Activity() {
         root.addView(settingsView, FrameLayout.LayoutParams(-1, -1))
         bar = BottomBar(this) { showTab(it, selectBar = false) }
         root.addView(bar, FrameLayout.LayoutParams(-1, dp(60), Gravity.BOTTOM).apply { setMargins(dp(16), 0, dp(16), dp(12)) })
+        installSelectionControls(dp(60), dp(16), dp(12))
         showTab(currentTab)
+        renderSelection()
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -140,13 +156,17 @@ class MainActivity : Activity() {
 
     private fun openQuickActions(uri: Uri, image: ImageView, x: Float?, y: Float?): PhotoQuickActions? {
         if (quickActions != null) return null
-        return PhotoQuickActions.show(root, image, x, y) { action ->
+        return PhotoQuickActions.show(root, image, x, y, allowSelect = currentTab == 0) { action ->
             quickActions = null
             when (action) {
                 PhotoQuickAction.BOARD -> addPhotoToBoard(uri)
                 PhotoQuickAction.SHARE -> sharePhoto(this, uri)
                 PhotoQuickAction.DETAILS -> showPhotoDetails(this, uri)
                 PhotoQuickAction.TRASH -> movePhotoToTrash(uri)
+                PhotoQuickAction.SELECT -> {
+                    selection = linkedSetOf(uri)
+                    renderSelection()
+                }
                 null -> Unit
             }
         }.also { quickActions = it }
@@ -182,6 +202,7 @@ class MainActivity : Activity() {
     }
 
     private fun showTab(index: Int, selectBar: Boolean = true) {
+        if (index != 0 && selection != null) endSelection()
         currentTab = index
         if (selectBar) bar.select(index, false)
         updateHomeVisibility()
@@ -189,7 +210,7 @@ class MainActivity : Activity() {
         vault.visibility = if (index == 2) View.VISIBLE else View.GONE
         settingsView.visibility = if (index == 3 && !trashOpen) View.VISIBLE else View.GONE
         trashView?.visibility = if (trashOpen) View.VISIBLE else View.GONE
-        bar.visibility = if (trashOpen) View.GONE else View.VISIBLE
+        bar.visibility = if (trashOpen || selection != null) View.GONE else View.VISIBLE
         if (index == 1) {
             boardsView.refresh()
             val draft = pendingBoardName
@@ -427,7 +448,10 @@ class MainActivity : Activity() {
     private fun closeBoardPicker() {
         val picker = boardPicker ?: return
         viewer?.visibility = View.VISIBLE
-        if (viewer == null) bar.visibility = View.VISIBLE
+        if (viewer == null) {
+            bar.visibility = if (selection == null) View.VISIBLE else View.GONE
+            selectionBar.visibility = if (selection == null) View.GONE else View.VISIBLE
+        }
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
             .isAppearanceLightStatusBars = lightStatusBeforePicker
         picker.close()
@@ -453,12 +477,15 @@ class MainActivity : Activity() {
     }
     @Deprecated("Back button support")
     override fun onBackPressed() {
-        if (quickActions != null) quickActions?.finish(null) else if (boardPicker != null) boardPicker?.back() else if (viewer != null) closeViewer() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else if (currentTab != 0 || !gallery.navigateUp()) super.onBackPressed()
+        if (quickActions != null) quickActions?.finish(null) else if (boardPicker != null) boardPicker?.back() else if (viewer != null) closeViewer() else if (selection != null) endSelection() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else if (currentTab != 0 || !gallery.navigateUp()) super.onBackPressed()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("pendingBoardName", pendingBoardName)
+        outState.putStringArrayList("homeSelection", selection?.mapTo(arrayListOf(), Uri::toString))
+        outState.putStringArrayList("batchItems", pendingBatch?.mapTo(arrayListOf(), Uri::toString))
+        outState.putString("batchDestination", pendingBatchDestination)
         outState.putString("movePhotoUri", pendingBoardMove?.photo?.toString())
         outState.putString("moveBoardUri", pendingBoardMove?.board?.toString())
         outState.putString("moveBoardName", pendingBoardMove?.name)
@@ -521,6 +548,23 @@ class MainActivity : Activity() {
                     refreshTrash(showLoading = false)
                 }
             }
+            208, 209 -> {
+                val items = pendingBatch.orEmpty()
+                val destination = pendingBatchDestination
+                pendingBatch = null
+                pendingBatchDestination = null
+                if (resultCode == RESULT_OK && items.isNotEmpty()) {
+                    if (requestCode == 208) {
+                        items.forEach { trashView?.recordMove(it) }
+                        gallery.removeTrashed(items.toSet())
+                        endSelection()
+                        refreshTrash(showLoading = false)
+                        boardMessage("Moved to Trash")
+                    } else if (destination != null) {
+                        completeBatchBoardMove(items, destination)
+                    }
+                }
+            }
             204, 205 -> if (resultCode == RESULT_OK) {
                 if (Build.VERSION.SDK_INT >= 30) trashView?.clearSelection()
                 gallery.reload()
@@ -538,7 +582,9 @@ class MainActivity : Activity() {
     private fun boardMessage(message: String) =
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
 
-    private fun addPhotoToBoard(uri: Uri) {
+    private fun addPhotoToBoard(uri: Uri) = openBoardPicker(uri, listOf(uri))
+
+    private fun openBoardPicker(uri: Uri, items: List<Uri>) {
         if (Build.VERSION.SDK_INT < 30) {
             boardMessage("Moving items into a board requires Android 11 or newer.")
             return
@@ -550,9 +596,11 @@ class MainActivity : Activity() {
         val host = root
         if (boardPicker != null) return
         val picker = BoardPickerView(this, uri, boardStore, ::closeBoardPicker) { board, name ->
-            requestBoardMove(board, name, uri)
+            if (selection == null) requestBoardMove(board, name, uri)
+            else requestBatchBoardMove(board, name, items)
         }
         boardPicker = picker
+        selectionBar.visibility = View.GONE
         photoViewer?.visibility = View.INVISIBLE
         bar.visibility = View.GONE
         val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
@@ -562,6 +610,171 @@ class MainActivity : Activity() {
         host.addView(picker, FrameLayout.LayoutParams(-1, -1))
         picker.requestFocus()
         ViewCompat.requestApplyInsets(host)
+    }
+
+    private fun installSelectionControls(height: Int, margin: Int, bottom: Int) {
+        fun label(value: String, color: Int, action: (() -> Unit)? = null) = TextView(this).apply {
+            text = value
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(color)
+            typeface = Typeface.DEFAULT_BOLD
+            action?.let { handler -> setOnClickListener { handler() } }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(0xfff7f7f7.toInt())
+        }
+        selectionCount = label("", Color.BLACK)
+        header.addView(label("Cancel", Color.BLACK, ::endSelection), LinearLayout.LayoutParams(0, -1, 1f))
+        header.addView(selectionCount, LinearLayout.LayoutParams(0, -1, 1f))
+        header.addView(label("Select all", Color.BLACK) {
+            selection?.addAll(gallery.selectableMedia())
+            renderSelection()
+        }, LinearLayout.LayoutParams(0, -1, 1f))
+        gallery.installSelectionHeader(header)
+
+        selectionBar = LinearLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(0xff252526.toInt())
+                cornerRadius = height / 2f
+            }
+            elevation = bar.elevation
+            visibility = View.GONE
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            selectionBar.addView(label("Board", Color.WHITE) {
+                val items = selection.orEmpty().toList()
+                items.firstOrNull()?.let { openBoardPicker(it, items) }
+            }, LinearLayout.LayoutParams(0, -1, 1f))
+        }
+        selectionBar.addView(label("Share", Color.WHITE, ::shareSelection), LinearLayout.LayoutParams(0, -1, 1f))
+        if (Build.VERSION.SDK_INT >= 30) {
+            selectionBar.addView(label("Trash", Color.WHITE, ::trashSelection), LinearLayout.LayoutParams(0, -1, 1f))
+        }
+        root.addView(selectionBar, FrameLayout.LayoutParams(-1, height, Gravity.BOTTOM).apply {
+            setMargins(margin, 0, margin, bottom)
+        })
+    }
+
+    private fun toggleSelection(uri: Uri) {
+        val items = selection ?: return
+        if (!items.remove(uri)) items.add(uri)
+        renderSelection()
+    }
+
+    private fun endSelection() {
+        selection = null
+        renderSelection()
+    }
+
+    private fun renderSelection() {
+        val items = selection
+        gallery.setHomeSelection(items?.toSet())
+        selectionCount.text = "${items?.size ?: 0} selected"
+        selectionBar.visibility = if (items == null || boardPicker != null) View.GONE else View.VISIBLE
+        bar.visibility = if (items == null && boardPicker == null && viewer == null && !trashOpen) View.VISIBLE else View.GONE
+        for (index in 0 until selectionBar.childCount) {
+            selectionBar.getChildAt(index).apply {
+                isEnabled = !items.isNullOrEmpty() && pendingBatch == null && !movingPhoto
+                alpha = if (isEnabled) 1f else .42f
+            }
+        }
+    }
+
+    private fun shareSelection() {
+        val items = ArrayList(selection.orEmpty())
+        if (items.isEmpty()) return
+        val types = items.map { contentResolver.getType(it)?.substringBefore('/') }.distinct()
+        val type = types.singleOrNull()?.let { "$it/*" } ?: "*/*"
+        val clip = android.content.ClipData.newUri(contentResolver, "Selected media", items.first())
+        items.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).setType(type)
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, items)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        intent.clipData = clip
+        startActivity(Intent.createChooser(intent, "Share selected items"))
+    }
+
+    private fun trashSelection() {
+        if (Build.VERSION.SDK_INT < 30 || pendingBatch != null) return
+        val items = ArrayList(selection.orEmpty())
+        if (items.isEmpty()) return
+        confirmManagedAction(items.all { canManageMedia("video" in it.pathSegments) },
+            "Move ${items.size} items to Trash?", "You can restore them from Settings → Trash.", "Move to Trash") {
+            try {
+                val request = MediaStore.createTrashRequest(contentResolver, items, true)
+                pendingBatch = items
+                startIntentSenderForResult(request.intentSender, 208, null, 0, 0, 0)
+            } catch (_: Exception) {
+                pendingBatch = null
+                boardMessage("Could not move the selected items to Trash.")
+            }
+        }
+    }
+
+    private fun requestBatchBoardMove(board: Uri, name: String, items: List<Uri>) {
+        if (Build.VERSION.SDK_INT < 30 || movingPhoto || pendingBatch != null) return
+        try {
+            val path = boardStore.boardPath(board)
+            val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.VOLUME_NAME)
+            val movable = items.mapNotNull { uri ->
+                checkNotNull(contentResolver.query(uri, columns, null, null, null)).use { cursor ->
+                    check(cursor.moveToFirst()) { "An item is no longer available." }
+                    val volume = cursor.getString(2)
+                    check(volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) { "All items must be on the board’s storage volume." }
+                    if (cursor.getString(1) == path) null else {
+                        val collection = if ("video" in uri.pathSegments) MediaStore.Video.Media.getContentUri(volume)
+                            else MediaStore.Images.Media.getContentUri(volume)
+                        ContentUris.withAppendedId(collection, cursor.getLong(0))
+                    }
+                }
+            }
+            if (movable.isEmpty()) {
+                boardMessage("The selected items are already in $name.")
+                return
+            }
+            confirmManagedAction(movable.all { canConfirmBoardMoves("video" in it.pathSegments) },
+                "Move ${movable.size} items?", "Move them to $name.", "Move items") {
+                try {
+                    val request = MediaStore.createWriteRequest(contentResolver, movable)
+                    pendingBatch = ArrayList(movable)
+                    pendingBatchDestination = path
+                    startIntentSenderForResult(request.intentSender, 209, null, 0, 0, 0)
+                } catch (_: Exception) {
+                    pendingBatch = null
+                    pendingBatchDestination = null
+                    boardMessage("Could not prepare the selected items to move.")
+                }
+            }
+        } catch (error: Exception) {
+            boardMessage(error.message ?: "Could not prepare the selected items to move.")
+        }
+    }
+
+    private fun completeBatchBoardMove(items: List<Uri>, path: String) {
+        movingPhoto = true
+        Thread {
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.RELATIVE_PATH, path) }
+            val moved = items.filter { uri ->
+                runCatching { contentResolver.update(uri, values, null, null) == 1 }.getOrDefault(false)
+            }
+            ui {
+                movingPhoto = false
+                closeBoardPicker()
+                if (moved.size == items.size) {
+                    endSelection()
+                } else {
+                    val movedIds = moved.map(ContentUris::parseId).toSet()
+                    selection?.removeAll { ContentUris.parseId(it) in movedIds }
+                    renderSelection()
+                }
+                gallery.reload()
+                boardMessage(if (moved.size == items.size) "Moved ${moved.size} items"
+                    else "Moved ${moved.size} of ${items.size} items. Remaining items are still selected.")
+            }
+        }.start()
     }
 
     private fun requestBoardMove(board: Uri, name: String, source: Uri) {

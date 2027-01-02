@@ -22,7 +22,8 @@ enum class PhotoQuickAction(val label: String, val icon: Int, val minSdk: Int = 
     BOARD("Move to board", R.drawable.ic_bookmark),
     SHARE("Share", R.drawable.ic_share_2),
     DETAILS("Details", R.drawable.ic_info),
-    TRASH("Move to Trash", R.drawable.ic_trash, 30)
+    TRASH("Move to Trash", R.drawable.ic_trash, 30),
+    SELECT("Select", R.drawable.ic_select)
 }
 
 fun sharePhoto(context: Context, uri: Uri) {
@@ -55,11 +56,12 @@ class PhotoQuickActions private constructor(
     private val image: ImageView,
     private val touchX: Float?,
     private val touchY: Float?,
+    allowSelect: Boolean,
     private val onFinish: (PhotoQuickAction?) -> Unit
 ) : FrameLayout(host.context) {
     private val origin = IntArray(2)
     private val bounds = Rect()
-    private val actions = PhotoQuickAction.entries.filter { Build.VERSION.SDK_INT >= it.minSdk }
+    private val actions = PhotoQuickAction.entries.filter { Build.VERSION.SDK_INT >= it.minSdk && (allowSelect || it != PhotoQuickAction.SELECT) }
     private val scrim = View(context).apply { setBackgroundColor(0x99000000.toInt()); alpha = 0f }
     private val card = ImageView(context).apply {
         alpha = 0f
@@ -237,9 +239,9 @@ class PhotoQuickActions private constructor(
     }
 
     companion object {
-        fun show(host: FrameLayout, image: ImageView, x: Float?, y: Float?, finish: (PhotoQuickAction?) -> Unit): PhotoQuickActions? {
+        fun show(host: FrameLayout, image: ImageView, x: Float?, y: Float?, allowSelect: Boolean, finish: (PhotoQuickAction?) -> Unit): PhotoQuickActions? {
             if (image.drawable?.constantState == null || !image.isAttachedToWindow || host.width <= 0) return null
-            val menu = PhotoQuickActions(host, image, x, y, finish)
+            val menu = PhotoQuickActions(host, image, x, y, allowSelect, finish)
             host.addView(menu, LayoutParams(-1, -1))
             return menu
         }
