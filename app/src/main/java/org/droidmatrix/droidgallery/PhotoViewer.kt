@@ -96,7 +96,7 @@ class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> 
     private fun showDetails() {
         var name = "Unknown"; var size = "Unknown"
         try { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) { name = it.getString(0) ?: "Unknown"; if (!it.isNull(1)) size = android.text.format.Formatter.formatFileSize(context, it.getLong(1)) } } } catch (_: Exception) { }
-        AlertDialog.Builder(context).setTitle("Photo details").setMessage("Name: $name\nSize: $size").setPositiveButton("Close", null).show()
+        FancyDialog.show(context, "Photo details", "Name: $name\nSize: $size", actions = listOf("Close" to { it.dismiss() }))
     }
     private fun fitPhoto() {
         val drawable = photo.drawable ?: return

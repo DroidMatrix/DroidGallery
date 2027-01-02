@@ -126,15 +126,18 @@ class MainActivity : Activity() {
     private fun addPhotoToBoard(uri: Uri) {
         val boards = boardStore.boards()
         if (boards.isEmpty()) {
-            android.app.AlertDialog.Builder(this).setMessage("Create a board first from the Boards tab.").setPositiveButton("OK", null).show()
+            FancyDialog.show(this, "No boards yet", "Create a board first from the Boards tab.", actions = listOf("OK" to { it.dismiss() }))
             return
         }
-        android.app.AlertDialog.Builder(this).setTitle("Add to board").setItems(boards.map { it.name }.toTypedArray()) { _, index ->
-            try {
-                val added = boardStore.add(boards[index].id, uri)
-                android.widget.Toast.makeText(this, if (added) "Added to ${boards[index].name}" else "Already in ${boards[index].name}", android.widget.Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) { android.widget.Toast.makeText(this, "Could not add photo to board", android.widget.Toast.LENGTH_SHORT).show() }
-        }.setNegativeButton("Cancel", null).show()
+        FancyDialog.show(this, "Add to board", actions = boards.map { board ->
+            board.name to { dialog: android.app.AlertDialog ->
+                try {
+                    val added = boardStore.add(board.id, uri)
+                    android.widget.Toast.makeText(this, if (added) "Added to ${board.name}" else "Already in ${board.name}", android.widget.Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) { android.widget.Toast.makeText(this, "Could not add photo to board", android.widget.Toast.LENGTH_SHORT).show() }
+                dialog.dismiss()
+            }
+        } + listOf("Cancel" to { dialog: android.app.AlertDialog -> dialog.dismiss() }))
     }
 
     private fun hasMediaAccess(): Boolean {

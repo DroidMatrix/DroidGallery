@@ -78,27 +78,25 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
         dialog.window?.setLayout(resources.displayMetrics.widthPixels - dp(64), -2)
     }
     private fun boardMenu(board: BoardsStore.Board, anchor: View) {
-        android.widget.PopupMenu(context, anchor).apply {
-            menu.add("Rename").setOnMenuItemClickListener { renameBoard(board); true }
-            menu.add("Delete").setOnMenuItemClickListener {
-                AlertDialog.Builder(context).setTitle("Delete board?")
-                    .setMessage("This removes the board. Your original photos will stay on your device.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> store.delete(board.id); render() }.show()
-                true
-            }
-            show()
-        }
+        FancyDialog.show(context, board.name, actions = listOf(
+            "Rename" to { d -> d.dismiss(); renameBoard(board) },
+            "Delete" to { d -> d.dismiss(); FancyDialog.show(context, "Delete board?", "Your original photos will stay on your device.", actions = listOf(
+                "Delete board" to { confirm -> store.delete(board.id); confirm.dismiss(); render() },
+                "Cancel" to { confirm -> confirm.dismiss() }
+            )) },
+            "Cancel" to { d -> d.dismiss() }
+        ))
     }
     private fun renameBoard(board: BoardsStore.Board) {
         val input = EditText(context).apply { setSingleLine(); filters = arrayOf(android.text.InputFilter.LengthFilter(80)); setText(board.name); setSelection(text.length) }
-        val dialog = AlertDialog.Builder(context).setTitle("Rename board").setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
-        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val name = input.text.toString().trim()
-            if (name.isEmpty()) { input.error = "Enter a name"; return@setOnClickListener }
-            try { store.rename(board.id, name); dialog.dismiss(); render() }
-            catch (_: android.database.sqlite.SQLiteConstraintException) { input.error = "A board with this name already exists" }
-        } }
-        dialog.show()
+        FancyDialog.show(context, "Rename board", input = input, actions = listOf(
+            "Save" to { dialog ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) input.error = "Enter a name"
+                else try { store.rename(board.id, name); dialog.dismiss(); render() } catch (_: android.database.sqlite.SQLiteConstraintException) { input.error = "A board with this name already exists" }
+            },
+            "Cancel" to { dialog -> dialog.dismiss() }
+        ))
     }
     private fun cover(uri: Uri, image: ImageView, token: Int) {
         worker.execute {
