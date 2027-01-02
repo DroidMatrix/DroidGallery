@@ -62,7 +62,7 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
         }
         root.addView(accessMessage, FrameLayout.LayoutParams(-1, -1))
-        boardsView = BoardsView(this, boardStore, { gallery.decodePhoto(it) }) { uri -> openMedia(uri, false, true) }
+        boardsView = BoardsView(this, boardStore, { gallery.decodePhoto(it) }, ::connectBoardsFolder) { uri -> openMedia(uri, false, true) }
         root.addView(boardsView, FrameLayout.LayoutParams(-1, -1))
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(16), dp(16), dp(16), dp(88)) }
         val greeting = TextView(this).apply { text = "Hello World"; textSize = 28f; gravity = Gravity.CENTER }
@@ -123,21 +123,88 @@ class MainActivity : Activity() {
         if (viewer != null) closeViewer() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
     }
 
+    private fun connectBoardsFolder() {
+        FancyDialog.show(this, "Connect DCIM", "Select Internal storage → DCIM. DroidGallery will create DroidGallery/Boards inside it.", actions = listOf(
+            "Choose folder" to { dialog ->
+                dialog.dismiss()
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                        android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:DCIM"))
+                }
+                startActivityForResult(picker, 201)
+            },
+            "Cancel" to { it.dismiss() }
+        ))
+    }
+
+    @Deprecated("Android activity result callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            201 -> if (resultCode == RESULT_OK && data != null) {
+                try { boardStore.connect(checkNotNull(data.data), data.flags); boardsView.refresh() }
+                catch (error: Exception) { boardMessage(error.message ?: "Could not connect DCIM.") }
+            }
+            202 -> {
+                boardMessage(if (resultCode == RESULT_OK) "Photo moved" else "Copy saved. Original kept.")
+                if (resultCode == RESULT_OK) closeViewer()
+                gallery.reload()
+            }
+        }
+    }
+
+    private fun boardMessage(message: String) =
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+
     private fun addPhotoToBoard(uri: Uri) {
-        val boards = boardStore.boards()
+        if (!boardStore.hasAccess()) { connectBoardsFolder(); return }
+        val boards = try { boardStore.boards() } catch (_: Exception) {
+            boardMessage("Could not read the boards folder.")
+            return
+        }
         if (boards.isEmpty()) {
             FancyDialog.show(this, "No boards yet", "Create a board first from the Boards tab.", actions = listOf("OK" to { it.dismiss() }))
             return
         }
         FancyDialog.show(this, "Add to board", actions = boards.map { board ->
             board.name to { dialog: android.app.AlertDialog ->
-                try {
-                    val added = boardStore.add(board.id, uri)
-                    android.widget.Toast.makeText(this, if (added) "Added to ${board.name}" else "Already in ${board.name}", android.widget.Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) { android.widget.Toast.makeText(this, "Could not add photo to board", android.widget.Toast.LENGTH_SHORT).show() }
                 dialog.dismiss()
+                chooseBoardTransfer(board, uri)
             }
         } + listOf("Cancel" to { dialog: android.app.AlertDialog -> dialog.dismiss() }))
+    }
+
+    private fun chooseBoardTransfer(board: BoardsStore.Board, source: Uri) {
+        val actions = mutableListOf<Pair<String, (android.app.AlertDialog) -> Unit>>()
+        actions += "Copy photo" to { dialog -> dialog.dismiss(); transferPhoto(board, source, false) }
+        if (Build.VERSION.SDK_INT >= 30 && source.authority == "media") {
+            actions += "Move photo" to { dialog -> dialog.dismiss(); transferPhoto(board, source, true) }
+        }
+        actions += "Cancel" to { it.dismiss() }
+        FancyDialog.show(this, board.name, actions = actions)
+    }
+
+    private var boardTransferRunning = false
+
+    private fun transferPhoto(board: BoardsStore.Board, source: Uri, move: Boolean) {
+        if (boardTransferRunning) return
+        boardTransferRunning = true
+        Thread {
+            val copy = runCatching { boardStore.copyPhoto(board.id, source) }
+            runOnUiThread {
+                boardTransferRunning = false
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (copy.isFailure) { boardMessage("Could not copy the photo."); return@runOnUiThread }
+                gallery.reload()
+                if (currentTab == 1) boardsView.refresh()
+                if (move && Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        val request = android.provider.MediaStore.createDeleteRequest(contentResolver, listOf(source))
+                        startIntentSenderForResult(request.intentSender, 202, null, 0, 0, 0)
+                    } catch (_: Exception) { boardMessage("Copy saved. Android could not remove the original.") }
+                } else boardMessage("Photo copied to ${board.name}")
+            }
+        }.start()
     }
 
     private fun hasMediaAccess(): Boolean {
@@ -162,7 +229,7 @@ class MainActivity : Activity() {
         gallery.visibility = if (currentTab == 0 && access) View.VISIBLE else View.GONE
         accessMessage.visibility = if (currentTab == 0 && !access) View.VISIBLE else View.GONE
     }
-    override fun onDestroy() { if (::gallery.isInitialized) gallery.close(); if (::boardsView.isInitialized) boardsView.close(); if (::boardStore.isInitialized) boardStore.close(); super.onDestroy() }
+    override fun onDestroy() { if (::gallery.isInitialized) gallery.close(); if (::boardsView.isInitialized) boardsView.close(); super.onDestroy() }
 
     private fun checkForUpdates() {
         button.isEnabled = false

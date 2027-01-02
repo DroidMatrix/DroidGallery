@@ -22,12 +22,12 @@ import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
 
-class BoardsView(context: Context, private val store: BoardsStore, private val decode: (Uri) -> Bitmap?, private val openPhoto: (Uri) -> Unit) : LinearLayout(context) {
+class BoardsView(context: Context, private val store: BoardsStore, private val decode: (Uri) -> Bitmap?, private val connectFolder: () -> Unit, private val openPhoto: (Uri) -> Unit) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(n: Int) = (n * density + 0.5f).toInt()
     private val worker = Executors.newFixedThreadPool(2)
     private var generation = 0
-    private var boardId: Long? = null
+    private var boardId: Uri? = null
     private val header = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private val search = EditText(context).apply { hint = "Search boards"; textSize = 15f; setSingleLine(); setPadding(dp(16), 0, dp(12), 0); background = rounded(0xfff0edeb.toInt(), 24) }
     private val create = TextView(context).apply { text = "+"; textSize = 27f; gravity = Gravity.CENTER; contentDescription = "Create board"; background = rounded(0xfff0edeb.toInt(), 24); setOnClickListener { promptCreate() } }
@@ -44,8 +44,9 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
     fun refresh() { render() }
     fun isInsideBoard() = boardId != null
     fun goBack() { boardId = null; render() }
-    fun adjacent(uri: Uri, direction: Int): Uri? { val list = boardId?.let { store.members(it) } ?: return null; val index = list.indexOf(uri); return if (index >= 0) list.getOrNull(index + direction) else null }
+    fun adjacent(uri: Uri, direction: Int): Uri? { val list = runCatching { boardId?.let(store::members) }.getOrNull() ?: return null; val index = list.indexOf(uri); return if (index >= 0) list.getOrNull(index + direction) else null }
     private fun promptCreate() {
+        if (!store.hasAccess()) { connectFolder(); return }
         val input = EditText(context).apply {
             hint = "Board name"; setSingleLine(); textSize = 16f
             setPadding(dp(16), 0, dp(16), 0)
@@ -68,7 +69,8 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
             val name = input.text.toString().trim()
             if (name.isEmpty()) { input.error = "Enter a name"; return@setOnClickListener }
             try { store.create(name); dialog.dismiss(); boardId = null; search.text.clear(); render() }
-            catch (_: android.database.sqlite.SQLiteConstraintException) { input.error = "A board with this name already exists" }
+            catch (error: IllegalArgumentException) { input.error = error.message }
+            catch (_: Exception) { input.error = "Could not write to the boards folder" }
         }
         cancel.setOnClickListener { dialog.dismiss() }
         dialog.setOnDismissListener { create.animate().rotation(0f).setDuration(220).start() }
@@ -77,11 +79,15 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.window?.setLayout(resources.displayMetrics.widthPixels - dp(64), -2)
     }
-    private fun boardMenu(board: BoardsStore.Board, anchor: View) {
+    private fun boardMenu(board: BoardsStore.Board) {
         FancyDialog.show(context, board.name, actions = listOf(
             "Rename" to { d -> d.dismiss(); renameBoard(board) },
-            "Delete" to { d -> d.dismiss(); FancyDialog.show(context, "Delete board?", "Your original photos will stay on your device.", actions = listOf(
-                "Delete board" to { confirm -> store.delete(board.id); confirm.dismiss(); render() },
+            "Delete" to { d -> d.dismiss(); FancyDialog.show(context, "Delete board?", "You can delete an empty board folder.", actions = listOf(
+                "Delete board" to { confirm ->
+                    confirm.dismiss()
+                    try { store.delete(board.id); render() }
+                    catch (error: Exception) { Toast.makeText(context, error.message ?: "Could not delete board", Toast.LENGTH_LONG).show() }
+                },
                 "Cancel" to { confirm -> confirm.dismiss() }
             )) },
             "Cancel" to { d -> d.dismiss() }
@@ -93,23 +99,39 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
             "Save" to { dialog ->
                 val name = input.text.toString().trim()
                 if (name.isEmpty()) input.error = "Enter a name"
-                else try { store.rename(board.id, name); dialog.dismiss(); render() } catch (_: android.database.sqlite.SQLiteConstraintException) { input.error = "A board with this name already exists" }
+                else try { store.rename(board.id, name); dialog.dismiss(); render() } catch (error: IllegalArgumentException) { input.error = error.message }
+            catch (_: Exception) { input.error = "Could not write to the boards folder" }
             },
             "Cancel" to { dialog -> dialog.dismiss() }
         ))
     }
     private fun cover(uri: Uri, image: ImageView, token: Int) {
         worker.execute {
-            val bitmap = try { if (Build.VERSION.SDK_INT >= 29) context.contentResolver.loadThumbnail(uri, Size(360, 360), null) else decode(uri) } catch (_: Exception) { null }
+            val thumbnail = if (Build.VERSION.SDK_INT >= 29) runCatching {
+                context.contentResolver.loadThumbnail(uri, Size(360, 360), null)
+            }.getOrNull() else null
+            val bitmap = thumbnail ?: runCatching { decode(uri) }.getOrNull()
             image.post { if (token == generation && bitmap != null) image.setImageBitmap(bitmap) }
         }
     }
     fun render() {
+        try { renderFolders() }
+        catch (_: Exception) {
+            boardId = null
+            grid.removeAllViews()
+            search.visibility = View.VISIBLE
+            create.text = "+"
+            create.contentDescription = "Connect boards folder"
+            create.setOnClickListener { connectFolder() }
+            grid.addView(TextView(context).apply { text = "Could not read boards. Tap + to reconnect DCIM."; setPadding(0, dp(24), 0, 0) })
+        }
+    }
+    private fun renderFolders() {
         generation++; val token = generation; grid.removeAllViews()
         if (boardId == null) {
             search.visibility = View.VISIBLE; create.text = "+"; create.contentDescription = "Create board"; create.setOnClickListener { promptCreate() }
             val boards = store.boards(search.text.toString().trim())
-            if (boards.isEmpty()) { grid.addView(TextView(context).apply { text = if (search.text.isEmpty()) "No boards yet. Tap + to create one." else "No matching boards."; setTextColor(Color.DKGRAY); setPadding(0, dp(24), 0, 0) }); return }
+            if (boards.isEmpty()) { grid.addView(TextView(context).apply { text = if (!store.hasAccess()) "Tap + to connect DCIM." else if (search.text.isEmpty()) "No boards yet. Tap + to create one." else "No matching boards."; setTextColor(Color.DKGRAY); setPadding(0, dp(24), 0, 0) }); return }
             boards.chunked(2).forEach { pair ->
                 val line = LinearLayout(context).apply { orientation = HORIZONTAL }
                 pair.forEachIndexed { index, board ->
@@ -123,7 +145,7 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
                     val row = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                     row.addView(TextView(context).apply { text = board.name; textSize = 16f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setTypeface(null, Typeface.BOLD); setPadding(dp(2), dp(6), 0, 0) }, LayoutParams(0, -2, 1f))
                     val menu = TextView(context).apply { text = "⋯"; textSize = 26f; gravity = Gravity.CENTER; contentDescription = "Options for ${board.name}" }
-                    menu.setOnClickListener { boardMenu(board, menu) }
+                    menu.setOnClickListener { boardMenu(board) }
                     row.addView(menu, LayoutParams(dp(48), dp(48)))
                     item.addView(row); item.addView(TextView(context).apply { text = "${board.count} photos"; textSize = 13f; setTextColor(Color.DKGRAY) })
                     line.addView(item, LayoutParams(0, -2, 1f).apply { if (index == 0) marginEnd = dp(6) else marginStart = dp(6) })
