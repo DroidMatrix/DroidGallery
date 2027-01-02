@@ -71,6 +71,10 @@ class GalleryView(
     private var columns = 2
     private var pinchSpan = 0f
     private var pinchActive = false
+    private var swipeX = 0f
+    private var swipeY = 0f
+    private var swipeStart = 0L
+    private var swiping = false
     private var anchor: Row.Tile? = null
     private var anchorTop = 0
     private val picker = LinearLayout(context)
@@ -79,7 +83,37 @@ class GalleryView(
     private val grid: RecyclerView = object : RecyclerView(context) {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (!homeTimeline) return super.dispatchTouchEvent(event)
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) pinchActive = false
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                pinchActive = false
+                swiping = false
+                swipeX = event.x
+                swipeY = event.y
+                swipeStart = event.eventTime
+            }
+            if (!pinchActive && event.actionMasked == MotionEvent.ACTION_MOVE && !swiping &&
+                event.eventTime - swipeStart < 400 &&
+                kotlin.math.abs(event.x - swipeX) > dp(32) &&
+                kotlin.math.abs(event.x - swipeX) > kotlin.math.abs(event.y - swipeY) * 1.5f) {
+                val cancel = MotionEvent.obtain(event)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(cancel)
+                cancel.recycle()
+                stopScroll()
+                swiping = true
+            }
+            if (swiping) {
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val delta = event.x - swipeX
+                    if (kotlin.math.abs(delta) > dp(60)) {
+                        val next = (mode.ordinal + if (delta < 0) 1 else -1).coerceIn(0, Mode.entries.lastIndex)
+                        changeMode(Mode.entries[next])
+                    }
+                    swiping = false
+                } else if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    swiping = false
+                }
+                return true
+            }
             if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !pinchActive) {
                 val cancel = MotionEvent.obtain(event)
                 cancel.action = MotionEvent.ACTION_CANCEL
@@ -146,20 +180,26 @@ class GalleryView(
         list.addView(grid, LayoutParams(-1, -1))
         list.addView(empty, LayoutParams(-1, -1))
         if (homeTimeline) {
-            val panel = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            grid.setPadding(p, dp(76), p, (bottomPaddingDp * resources.displayMetrics.density).toInt())
+            addView(list, LayoutParams(-1, -1))
+            val panel = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                elevation = dp(8).toFloat()
+            }
             picker.gravity = Gravity.CENTER_VERTICAL
-            picker.background = pillBackground(0xffeceae8.toInt())
+            picker.background = pillBackground(0xff252526.toInt())
             picker.setPadding(dp(3), dp(3), dp(3), dp(3))
             Mode.entries.forEach { choice ->
                 val tab = TextView(context).apply {
                     text = choice.label
-                    textSize = 14f
+                    textSize = 16f
+                    typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
                     isFocusable = true
                     setOnClickListener { changeMode(choice) }
                 }
                 modeButtons.add(tab)
-                picker.addView(tab, LinearLayout.LayoutParams(0, dp(42), 1f))
+                picker.addView(tab, LinearLayout.LayoutParams(0, dp(48), 1f))
             }
             panel.addView(picker, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
             breadcrumb.apply {
@@ -175,8 +215,7 @@ class GalleryView(
                 }
             }
             panel.addView(breadcrumb, LinearLayout.LayoutParams(-1, dp(36)))
-            panel.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(panel, LayoutParams(-1, -1))
+            addView(panel, LayoutParams(-1, -2, Gravity.TOP))
             updatePicker()
         } else {
             addView(list, LayoutParams(-1, -1))
@@ -207,11 +246,12 @@ class GalleryView(
         modeButtons.forEachIndexed { index, tab ->
             val active = Mode.entries[index] == mode
             tab.isSelected = active
-            tab.setTextColor(if (active) Color.WHITE else 0xff181819.toInt())
-            tab.background = pillBackground(if (active) 0xff2b2b2c.toInt() else Color.TRANSPARENT)
+            tab.setTextColor(if (active) 0xff181819.toInt() else Color.WHITE)
+            tab.background = pillBackground(if (active) 0xfffaf7f3.toInt() else Color.TRANSPARENT)
         }
         val period = scope
         breadcrumb.visibility = if (period == null) View.GONE else View.VISIBLE
+        if (homeTimeline) grid.setPadding(grid.paddingLeft, dp(if (period == null) 76 else 112), grid.paddingRight, grid.paddingBottom)
         if (period != null) breadcrumb.text = "‹  " + if (mode == Mode.DAYS) monthLabel(period) else period.year.toString()
     }
 
