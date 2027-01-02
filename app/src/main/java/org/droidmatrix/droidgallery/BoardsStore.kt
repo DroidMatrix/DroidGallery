@@ -75,10 +75,14 @@ class BoardsStore(context: Context) {
         checkNotNull(DocumentsContract.renameDocument(resolver, id, name))
     }
 
-    private fun checkName(name: String, parent: Uri, except: Uri? = null) {
+    fun validateName(name: String) {
         require(name.length in 1..80 && !name.startsWith('.') &&
             name.none { it.isISOControl() || it in "/\\:*?\"<>|" } &&
             name.toByteArray().size <= 240) { "Enter a folder name without a leading dot or special characters" }
+    }
+
+    private fun checkName(name: String, parent: Uri, except: Uri? = null) {
+        validateName(name)
         if (children(parent).any { it.uri != except && it.name.equals(name, ignoreCase = true) }) throw NameConflict()
     }
 

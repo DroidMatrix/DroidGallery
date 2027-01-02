@@ -22,7 +22,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
 
-class BoardsView(context: Context, private val store: BoardsStore, private val decode: (Uri) -> Bitmap?, private val connectFolder: () -> Unit, private val openPhoto: (Uri) -> Unit) : LinearLayout(context) {
+class BoardsView(context: Context, private val store: BoardsStore, private val decode: (Uri) -> Bitmap?, private val connectFolder: (String?) -> Unit, private val openPhoto: (Uri) -> Unit) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(n: Int) = (n * density + 0.5f).toInt()
     private val worker = Executors.newFixedThreadPool(2)
@@ -45,10 +45,10 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
     fun isInsideBoard() = boardId != null
     fun goBack() { boardId = null; render() }
     fun adjacent(uri: Uri, direction: Int): Uri? { val list = runCatching { boardId?.let(store::members) }.getOrNull() ?: return null; val index = list.indexOf(uri); return if (index >= 0) list.getOrNull(index + direction) else null }
-    private fun promptCreate() {
-        if (!store.hasAccess()) { connectFolder(); return }
+    fun promptCreate(draft: String = "") {
         val input = EditText(context).apply {
             hint = "Board name"; setSingleLine(); textSize = 16f
+            setText(draft); setSelection(text.length)
             setPadding(dp(16), 0, dp(16), 0)
             filters = arrayOf(android.text.InputFilter.LengthFilter(80))
             background = rounded(0xfff0edeb.toInt(), 14)
@@ -68,7 +68,16 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
         submit.setOnClickListener {
             val name = input.text.toString().trim()
             if (name.isEmpty()) { input.error = "Enter a name"; return@setOnClickListener }
-            try { store.create(name); dialog.dismiss(); boardId = null; search.text.clear(); render() }
+            try {
+                store.validateName(name)
+                if (!store.hasAccess()) {
+                    connectFolder(name)
+                    dialog.dismiss()
+                } else {
+                    createBoard(name)
+                    dialog.dismiss()
+                }
+            }
             catch (error: IllegalArgumentException) { input.error = error.message }
             catch (_: Exception) { input.error = "Could not write to the boards folder" }
         }
@@ -79,6 +88,12 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.window?.setLayout(resources.displayMetrics.widthPixels - dp(64), -2)
     }
+    fun createBoard(name: String) {
+        store.create(name)
+        boardId = null
+        if (search.text.isNotEmpty()) search.text.clear() else render()
+    }
+
     private fun boardMenu(board: BoardsStore.Board) {
         FancyDialog.show(context, board.name, actions = listOf(
             "Rename" to { d -> d.dismiss(); renameBoard(board) },
@@ -122,7 +137,7 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
             search.visibility = View.VISIBLE
             create.text = "+"
             create.contentDescription = "Connect boards folder"
-            create.setOnClickListener { connectFolder() }
+            create.setOnClickListener { connectFolder(null) }
             grid.addView(TextView(context).apply { text = "Could not read boards. Tap + to reconnect DCIM."; setPadding(0, dp(24), 0, 0) })
         }
     }
@@ -131,7 +146,7 @@ class BoardsView(context: Context, private val store: BoardsStore, private val d
         if (boardId == null) {
             search.visibility = View.VISIBLE; create.text = "+"; create.contentDescription = "Create board"; create.setOnClickListener { promptCreate() }
             val boards = store.boards(search.text.toString().trim())
-            if (boards.isEmpty()) { grid.addView(TextView(context).apply { text = if (!store.hasAccess()) "Tap + to connect DCIM." else if (search.text.isEmpty()) "No boards yet. Tap + to create one." else "No matching boards."; setTextColor(Color.DKGRAY); setPadding(0, dp(24), 0, 0) }); return }
+            if (boards.isEmpty()) { grid.addView(TextView(context).apply { text = if (search.text.isEmpty()) "No boards yet. Tap + to create one." else "No matching boards."; setTextColor(Color.DKGRAY); setPadding(0, dp(24), 0, 0) }); return }
             boards.chunked(2).forEach { pair ->
                 val line = LinearLayout(context).apply { orientation = HORIZONTAL }
                 pair.forEachIndexed { index, board ->

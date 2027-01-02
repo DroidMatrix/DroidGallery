@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var boardStore: BoardsStore
     private lateinit var boardsView: BoardsView
     private lateinit var accessMessage: TextView
+    private var pendingBoardName: String? = null
     private var currentTab = 0
     private var requestedMedia = false
     private var viewer: PhotoViewer? = null
@@ -39,6 +40,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingBoardName = savedInstanceState?.getString("pendingBoardName")
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
         val root = FrameLayout(this)
         boardStore = BoardsStore(this)
@@ -123,27 +125,39 @@ class MainActivity : Activity() {
         if (viewer != null) closeViewer() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
     }
 
-    private fun connectBoardsFolder() {
-        FancyDialog.show(this, "Connect DCIM", "Select Internal storage → DCIM. DroidGallery will create DroidGallery/Boards inside it.", actions = listOf(
-            "Choose folder" to { dialog ->
-                dialog.dismiss()
-                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                    putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
-                        android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:DCIM"))
-                }
-                startActivityForResult(picker, 201)
-            },
-            "Cancel" to { it.dismiss() }
-        ))
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingBoardName", pendingBoardName)
+    }
+
+    private fun connectBoardsFolder(boardName: String? = null) {
+        pendingBoardName = boardName
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:DCIM"))
+        }
+        startActivityForResult(picker, 201)
     }
 
     @Deprecated("Android activity result callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
-            201 -> if (resultCode == RESULT_OK && data != null) {
-                try { boardStore.connect(checkNotNull(data.data), data.flags); boardsView.refresh() }
-                catch (error: Exception) { boardMessage(error.message ?: "Could not connect DCIM.") }
+            201 -> {
+                val name = pendingBoardName
+                pendingBoardName = null
+                if (resultCode == RESULT_OK && data != null) {
+                    try {
+                        boardStore.connect(checkNotNull(data.data), data.flags)
+                        if (name == null) boardsView.refresh() else {
+                            boardsView.createBoard(name)
+                            boardMessage("Board created")
+                        }
+                    } catch (error: Exception) {
+                        boardMessage(error.message ?: "Could not set up the board folder.")
+                        if (name != null) boardsView.promptCreate(name)
+                    }
+                } else if (name != null) boardsView.promptCreate(name)
             }
             202 -> {
                 boardMessage(if (resultCode == RESULT_OK) "Photo moved" else "Copy saved. Original kept.")
