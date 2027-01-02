@@ -75,6 +75,8 @@ class GalleryView(
     private var swipeY = 0f
     private var swipeStart = 0L
     private var swiping = false
+    private var swipePreview: GalleryView? = null
+    private var previewMode: Mode? = null
     private var anchor: Row.Tile? = null
     private var anchorTop = 0
     private val picker = LinearLayout(context)
@@ -109,6 +111,13 @@ class GalleryView(
                     val allowed = (delta < 0 && mode.ordinal < Mode.entries.lastIndex) ||
                         (delta > 0 && mode.ordinal > 0)
                     translationX = if (allowed) delta.coerceIn(-width.toFloat(), width.toFloat()) else delta * .18f
+                    val next = (mode.ordinal + if (delta < 0) 1 else -1).coerceIn(0, Mode.entries.lastIndex)
+                    if (allowed) {
+                        ensureSwipePreview(Mode.entries[next])
+                        swipePreview?.translationX = translationX + if (delta < 0) width else -width
+                    } else {
+                        clearSwipePreview()
+                    }
                     val progress = if (allowed) (delta / width.coerceAtLeast(1)).coerceIn(-1f, 1f) else 0f
                     val indicatorPosition = mode.ordinal - progress
                     moveIndicator(indicatorPosition, false)
@@ -120,23 +129,28 @@ class GalleryView(
                         val next = (mode.ordinal + if (delta < 0) 1 else -1).coerceIn(0, Mode.entries.lastIndex)
                         if (next != mode.ordinal) {
                             val direction = if (delta < 0) -1f else 1f
-                            animate().translationX(direction * width).setDuration(110).withEndAction {
+                            val preview = swipePreview
+                            preview?.animate()?.translationX(0f)?.setDuration(180)?.start()
+                            animate().translationX(direction * width).setDuration(180).withEndAction {
                                 changeMode(Mode.entries[next])
-                                translationX = -direction * width
-                                animate().translationX(0f).setDuration(220).start()
+                                translationX = 0f
+                                post { clearSwipePreview() }
                             }.start()
                         } else {
+                            swipePreview?.animate()?.translationX(if (delta < 0) width.toFloat() else -width.toFloat())?.setDuration(180)?.withEndAction { clearSwipePreview() }?.start()
                             animate().translationX(0f).setDuration(180).start()
                             moveIndicator(mode.ordinal.toFloat(), true)
                             updateModeText(mode.ordinal.toFloat())
                         }
                     } else {
+                        swipePreview?.animate()?.translationX(if (delta < 0) width.toFloat() else -width.toFloat())?.setDuration(180)?.withEndAction { clearSwipePreview() }?.start()
                         animate().translationX(0f).setDuration(180).start()
                         moveIndicator(mode.ordinal.toFloat(), true)
                         updateModeText(mode.ordinal.toFloat())
                     }
                     swiping = false
                 } else if (event.actionMasked == MotionEvent.ACTION_CANCEL || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                    clearSwipePreview()
                     animate().translationX(0f).setDuration(180).start()
                     moveIndicator(mode.ordinal.toFloat(), true)
                     updateModeText(mode.ordinal.toFloat())
@@ -163,6 +177,34 @@ class GalleryView(
             return if (pinchActive) true else super.dispatchTouchEvent(event)
         }
     }
+    private fun ensureSwipePreview(target: Mode) {
+        if (previewMode == target) return
+        clearSwipePreview()
+        val parent = grid.parent as? FrameLayout ?: return
+        val preview = GalleryView(context, { _, _ -> }, homeTimeline = true)
+        preview.mode = target
+        preview.columns = columns
+        (preview.grid.layoutManager as StaggeredGridLayoutManager).spanCount = columns
+        preview.media.addAll(media)
+        preview.rebuildRows()
+        (preview.pickerFrame.parent as? View)?.visibility = View.GONE
+        preview.isClickable = false
+        preview.isFocusable = false
+        parent.addView(preview, 0, LayoutParams(-1, -1))
+        swipePreview = preview
+        previewMode = target
+    }
+
+    private fun clearSwipePreview() {
+        swipePreview?.let {
+            it.animate().cancel()
+            (it.parent as? ViewGroup)?.removeView(it)
+            it.close()
+        }
+        swipePreview = null
+        previewMode = null
+    }
+
     private fun fingerSpan(event: MotionEvent): Float = kotlin.math.hypot(
         event.getX(1) - event.getX(0), event.getY(1) - event.getY(0)
     )
@@ -204,6 +246,7 @@ class GalleryView(
         grid.layoutManager = newLayout()
         grid.adapter = adapter
         grid.clipToPadding = false
+        if (homeTimeline) grid.setBackgroundColor(0xfff7f7f7.toInt())
         val p = (4 * resources.displayMetrics.density).toInt()
         grid.setPadding(p, p, p, (bottomPaddingDp * resources.displayMetrics.density).toInt())
         val list = FrameLayout(context)
@@ -627,7 +670,7 @@ class GalleryView(
         }
         return if (matrix.isIdentity) bitmap else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
-    fun close() { closed = true; generation++; worker.shutdownNow(); thumbnails.shutdownNow(); cache.evictAll() }
+    fun close() { clearSwipePreview(); closed = true; generation++; worker.shutdownNow(); thumbnails.shutdownNow(); cache.evictAll() }
     private class MediaCell(context: Context) : FrameLayout(context) {
         var ratio: Float = 1f
             set(value) { if (field != value) { field = value; requestLayout() } }
