@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -25,7 +26,11 @@ import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
 
 /** Media metadata is read a page at a time; original images are never copied. */
-class GalleryView(context: Context, private val onOpen: (Uri, Boolean) -> Unit) : FrameLayout(context) {
+class GalleryView(
+    context: Context,
+    private val onOpen: (Uri, Boolean) -> Unit,
+    private val onHold: (Uri, ImageView, Float?, Float?) -> PhotoQuickActions?
+) : FrameLayout(context) {
     private data class Media(val uri: Uri, val id: Long, val video: Boolean, val ratio: Float)
     private val worker = Executors.newSingleThreadExecutor()
     private val thumbnails = Executors.newFixedThreadPool(2)
@@ -153,6 +158,51 @@ class GalleryView(context: Context, private val onOpen: (Uri, Boolean) -> Unit) 
         }
     }
     private inner class Holder(val cell: MediaCell, val image: ImageView, val badge: TextView) : RecyclerView.ViewHolder(cell) { var key: String? = null }
+    private fun bindQuickActions(holder: Holder, item: Media) {
+        val cell = holder.cell
+        cell.setOnTouchListener(null)
+        cell.setOnLongClickListener(null)
+        if (item.video) {
+            cell.isLongClickable = false
+            return
+        }
+        var downX: Float? = null
+        var downY: Float? = null
+        var menu: PhotoQuickActions? = null
+        cell.setOnLongClickListener {
+            menu = onHold(item.uri, holder.image, downX, downY)
+            if (menu != null) cell.parent?.requestDisallowInterceptTouchEvent(true)
+            menu != null
+        }
+        cell.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    menu?.drag(event.rawX, event.rawY)
+                    menu != null
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    downX = null
+                    downY = null
+                    val activeMenu = menu
+                    if (activeMenu == null) false else {
+                        if (event.actionMasked == MotionEvent.ACTION_UP) activeMenu.release(event.rawX, event.rawY)
+                        else activeMenu.finish(null)
+                        menu = null
+                        cell.isPressed = false
+                        cell.parent?.requestDisallowInterceptTouchEvent(false)
+                        true
+                    }
+                }
+                else -> menu != null
+            }
+        }
+    }
+
     private inner class MediaAdapter : RecyclerView.Adapter<Holder>() {
         override fun getItemCount() = media.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -172,6 +222,7 @@ class GalleryView(context: Context, private val onOpen: (Uri, Boolean) -> Unit) 
             val item = media[position]; val key = item.uri.toString(); holder.key = key
             holder.cell.ratio = item.ratio
             holder.cell.setOnClickListener { onOpen(item.uri, item.video) }
+            bindQuickActions(holder, item)
             holder.badge.visibility = if (item.video) View.VISIBLE else View.GONE
             holder.image.contentDescription = if (item.video) "Video thumbnail" else "Photo thumbnail"
             val cached = cache.get(key)

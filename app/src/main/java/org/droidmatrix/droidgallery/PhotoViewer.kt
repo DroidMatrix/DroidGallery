@@ -5,7 +5,6 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
@@ -14,7 +13,6 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
-import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -78,12 +76,9 @@ class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> 
             }
             bottom.addView(item, LinearLayout.LayoutParams(0, dp(62), 1f))
         }
-        action("Share", R.drawable.ic_share_2) {
-            val send = Intent(Intent.ACTION_SEND).setType(context.contentResolver.getType(uri) ?: "image/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            context.startActivity(Intent.createChooser(send, "Share photo"))
-        }
+        action("Share", R.drawable.ic_share_2) { sharePhoto(context, uri) }
         action("Board", R.drawable.ic_bookmark) { addToBoard(uri) }
-        action("Details", R.drawable.ic_info) { showDetails() }
+        action("Details", R.drawable.ic_info) { showPhotoDetails(context, uri) }
         action("Delete", R.drawable.ic_trash, Build.VERSION.SDK_INT >= 30) {
             if (Build.VERSION.SDK_INT >= 30) moveToTrash(uri)
         }
@@ -95,11 +90,6 @@ class PhotoViewer(context: Context, initialUri: Uri, private val load: (Uri) -> 
     private fun loadPhoto(target: Uri) {
         uri = target; photo.setImageDrawable(null); val request = ++loadId
         Thread { val bitmap = try { load(target) } catch (_: Exception) { null }; photo.post { if (active && request == loadId) { if (bitmap != null) { photo.setImageBitmap(bitmap); photo.post { if (active && request == loadId) fitPhoto() } } else Toast.makeText(context, "Could not open photo", Toast.LENGTH_SHORT).show() } } }.start()
-    }
-    private fun showDetails() {
-        var name = "Unknown"; var size = "Unknown"
-        try { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) { name = it.getString(0) ?: "Unknown"; if (!it.isNull(1)) size = android.text.format.Formatter.formatFileSize(context, it.getLong(1)) } } } catch (_: Exception) { }
-        FancyDialog.show(context, "Photo details", "Name: $name\nSize: $size", actions = listOf("Close" to { it.dismiss() }))
     }
     private fun fitPhoto() {
         val drawable = photo.drawable ?: return

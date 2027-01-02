@@ -44,6 +44,8 @@ class MainActivity : Activity() {
     private var trashView: TrashView? = null
     private var trashOpen = false
     private var viewer: PhotoViewer? = null
+    private lateinit var root: FrameLayout
+    private var quickActions: PhotoQuickActions? = null
     private var boardPicker: BoardPickerView? = null
     private var lightStatusBeforePicker = false
     private lateinit var bar: BottomBar
@@ -59,7 +61,7 @@ class MainActivity : Activity() {
         currentTab = savedInstanceState?.getInt("currentTab") ?: 0
         trashOpen = Build.VERSION.SDK_INT >= 30 && savedInstanceState?.getBoolean("trashOpen") == true
         fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
-        val root = FrameLayout(this)
+        root = FrameLayout(this)
         boardStore = BoardsStore(this)
         fun openMedia(uri: Uri, video: Boolean, fromBoard: Boolean) {
             if (video) {
@@ -73,7 +75,17 @@ class MainActivity : Activity() {
                 root.addView(photoViewer, FrameLayout.LayoutParams(-1, -1))
             }
         }
-        gallery = GalleryView(this) { uri, video -> openMedia(uri, video, false) }
+        gallery = GalleryView(this, { uri, video -> openMedia(uri, video, false) }) { uri, image, x, y ->
+            if (quickActions != null) null else PhotoQuickActions.show(root, image, x, y) { action ->
+                quickActions = null
+                when (action) {
+                    PhotoQuickAction.BOARD -> addPhotoToBoard(uri)
+                    PhotoQuickAction.SHARE -> sharePhoto(this, uri)
+                    PhotoQuickAction.DETAILS -> showPhotoDetails(this, uri)
+                    null -> Unit
+                }
+            }.also { quickActions = it }
+        }
         root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         accessMessage = TextView(this).apply {
             text = "Allow photos and videos to see your gallery. Tap to open Settings."
@@ -236,6 +248,7 @@ class MainActivity : Activity() {
     private fun closeBoardPicker() {
         val picker = boardPicker ?: return
         viewer?.visibility = View.VISIBLE
+        if (viewer == null) bar.visibility = View.VISIBLE
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
             .isAppearanceLightStatusBars = lightStatusBeforePicker
         picker.close()
@@ -254,7 +267,7 @@ class MainActivity : Activity() {
     }
     @Deprecated("Back button support")
     override fun onBackPressed() {
-        if (boardPicker != null) boardPicker?.back() else if (viewer != null) closeViewer() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
+        if (quickActions != null) quickActions?.finish(null) else if (boardPicker != null) boardPicker?.back() else if (viewer != null) closeViewer() else if (trashOpen) closeTrash() else if (currentTab == 1 && boardsView.isInsideBoard()) boardsView.goBack() else super.onBackPressed()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -323,18 +336,19 @@ class MainActivity : Activity() {
         }
         if (movingPhoto || pendingBoardMove != null) return
         if (!boardStore.hasAccess()) { requestBoardStorage(null); return }
-        val photoViewer = viewer ?: return
-        val host = photoViewer.parent as? FrameLayout ?: return
+        val photoViewer = viewer
+        val host = root
         if (boardPicker != null) return
         val picker = BoardPickerView(this, uri, boardStore, ::closeBoardPicker) { board, name ->
             requestBoardMove(board, name, uri)
         }
         boardPicker = picker
-        photoViewer.visibility = View.INVISIBLE
+        photoViewer?.visibility = View.INVISIBLE
+        bar.visibility = View.GONE
         val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
         lightStatusBeforePicker = bars.isAppearanceLightStatusBars
         bars.isAppearanceLightStatusBars = true
-        picker.elevation = photoViewer.elevation + resources.displayMetrics.density
+        picker.elevation = (photoViewer?.elevation ?: bar.elevation) + resources.displayMetrics.density
         host.addView(picker, FrameLayout.LayoutParams(-1, -1))
         picker.requestFocus()
         ViewCompat.requestApplyInsets(host)
@@ -411,7 +425,7 @@ class MainActivity : Activity() {
         gallery.visibility = if (currentTab == 0 && access) View.VISIBLE else View.GONE
         accessMessage.visibility = if (currentTab == 0 && !access) View.VISIBLE else View.GONE
     }
-    override fun onDestroy() { closeBoardPicker(); if (::gallery.isInitialized) gallery.close(); if (::boardsView.isInitialized) boardsView.close(); if (Build.VERSION.SDK_INT >= 30) trashView?.close(); super.onDestroy() }
+    override fun onDestroy() { quickActions?.finish(null, animate = false); closeBoardPicker(); if (::gallery.isInitialized) gallery.close(); if (::boardsView.isInitialized) boardsView.close(); if (Build.VERSION.SDK_INT >= 30) trashView?.close(); super.onDestroy() }
 
     private fun checkForUpdates() {
         button.isEnabled = false
