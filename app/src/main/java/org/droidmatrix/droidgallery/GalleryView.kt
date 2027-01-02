@@ -323,11 +323,26 @@ class GalleryView(
         if (rows.isEmpty()) return
         restoredAnchors = emptyList()
         val manager = grid.layoutManager as StaggeredGridLayoutManager
+        var anchorPosition = -1
         for (anchor in anchors) {
             val position = rows.indexOfFirst { rowKey(it) == anchor.key }
             if (position >= 0) {
-                manager.scrollToPositionWithOffset(position, anchor.offset)
+                anchorPosition = position
+                // A tall, partially visible tile can start far above the viewport.
+                // Avoid restoring it completely outside the new layout.
+                val offset = anchor.offset.coerceIn(-grid.height / 2, grid.height / 2)
+                manager.scrollToPositionWithOffset(position, offset)
                 break
+            }
+        }
+        val fallbackPosition = anchorPosition.coerceAtLeast(0)
+        grid.post {
+            if (!closed && rows.isNotEmpty() && grid.visibility == View.VISIBLE &&
+                (grid.layoutManager as? StaggeredGridLayoutManager)
+                    ?.findFirstVisibleItemPositions(null)?.all { it == RecyclerView.NO_POSITION } == true) {
+                grid.layoutManager = newLayout().apply {
+                    scrollToPositionWithOffset(fallbackPosition.coerceAtMost(rows.lastIndex), 0)
+                }
             }
         }
     }
